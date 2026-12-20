@@ -18,6 +18,11 @@ What it does
   whether they're in range.
 - Sends land's signed answer to an SOS as soon as the backend returns it.
 - Holds no boat secrets: the backend checks and signs SOS frames.
+- Reports to the admin console (needs schema v12): its version, counters, upload
+  backlog and errors, its radio settings, and packets it heard but dropped (wrong
+  frequency or spreading factor, failed CRC, not a v3 frame), with what they were
+  on. These ride on every upload; with no traffic it sends an empty heartbeat
+  every 60 s, so the console can tell a quiet sea from a dead gateway.
 
 Needs only Python 3.9+ (standard library).
 

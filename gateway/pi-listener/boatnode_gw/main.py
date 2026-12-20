@@ -19,6 +19,8 @@ from .logic import GatewayLogic
 from .uplink import Uplink
 
 log = logging.getLogger("boatnode_gw")
+VERSION = "0.3.0"
+DROPS_KEPT = 24
 
 
 class Config:
@@ -54,7 +56,14 @@ class Service:
         self.cfg = cfg
         self.logic = GatewayLogic(cfg.gateway_src)
         self.uplink = uplink or Uplink(cfg.backend_url, cfg.token, cfg.gateway_id, cfg.gateway_src, cfg.spool)
+        self.uplink.stats = self.stats
         self.clock, self.wall = clock, wall
+        self.started = wall()
+        self.tx_sent = 0
+        self.tx_refused = 0
+        self.last_tx_error = ""
+        # packets heard but not ours: (reason, freq, datr) -> {count, last_at, snr, rssi}
+        self.drops: dict[tuple[str, float, str], dict] = {}
         self.transport = None
         self.downlink_addr = None
         self.tx_queue: list[bytes] = []
@@ -74,10 +83,39 @@ class Service:
         elif pkt.ident == semtech.TX_ACK and pkt.payload:
             err = (pkt.payload.get("txpk_ack") or {}).get("error", "NONE")
             if err not in ("NONE", ""):
+                self.tx_refused += 1
+                self.last_tx_error = str(err)[:60]
                 log.warning("forwarder refused a send: %s", err)
         elif pkt.ident == semtech.PUSH_DATA:
-            for raw, snr, rssi in semtech.rx_frames(pkt, self.cfg.freq_mhz, self.cfg.datr):
+            good, drops = semtech.classify(pkt, self.cfg.freq_mhz, self.cfg.datr)
+            for d in drops:
+                self.note_drop(d)
+            for raw, snr, rssi in good:
                 self.on_frame(raw, snr, rssi)
+
+    def note_drop(self, d: "semtech.Drop") -> None:
+        key = (d.reason, round(d.freq, 4), d.datr)
+        e = self.drops.get(key)
+        if e is None:
+            if len(self.drops) >= DROPS_KEPT:            # forget the stalest kind
+                del self.drops[min(self.drops, key=lambda k: self.drops[k]["last_at"])]
+            e = self.drops[key] = {"count": 0}
+        e.update(count=e["count"] + 1, last_at=int(self.wall()), snr=d.snr, rssi=d.rssi)
+
+    def stats(self) -> dict:
+        s = self.logic.stats
+        return {
+            "version": VERSION,
+            "uptime_s": int(self.wall() - self.started),
+            "rx": s["rx"], "rx_dup": s["rx_dup"], "rx_bad": s["rx_bad"],
+            "rx_bad_reasons": dict(s.get("rx_bad_reasons", {})),
+            "beacons": s["beacons"], "tx_sent": self.tx_sent, "tx_refused": self.tx_refused,
+            "last_tx_error": self.last_tx_error,
+            "drops": [{"reason": k[0], "freq": k[1], "datr": k[2], **v}
+                      for k, v in sorted(self.drops.items(), key=lambda kv: -kv[1]["last_at"])],
+            "config": {"freq_mhz": self.cfg.freq_mhz, "datr": self.cfg.datr, "codr": self.cfg.codr,
+                       "tx_power_dbm": self.cfg.tx_power, "gateway_src": self.cfg.gateway_src},
+        }
 
     def on_frame(self, raw: bytes, snr: float, rssi: float) -> None:
         frame, upload = self.logic.on_frame(raw, self.clock())
@@ -106,6 +144,7 @@ class Service:
         frame = self.tx_queue.pop(0)
         self.transport.sendto(semtech.pull_resp(frame, self.cfg.freq_mhz, self.cfg.datr,
                                                 self.cfg.codr, self.cfg.tx_power), self.downlink_addr)
+        self.tx_sent += 1
         # one frame on air at a time, plus a small gap
         self.next_tx_at = now + p.airtime_ms(len(frame)) / 1000 + 0.15
 

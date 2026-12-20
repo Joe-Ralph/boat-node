@@ -34,15 +34,19 @@ class GatewayLogic:
         self._pending: "OrderedDict[tuple[int, int], _Pending]" = OrderedDict()
         self._seen: "OrderedDict[tuple[int, int, int], None]" = OrderedDict()
         self._sos_forwarded: dict[tuple[int, int], float] = {}
-        self.stats = {"rx": 0, "rx_bad": 0, "rx_dup": 0, "beacons": 0}
+        self.stats = {"rx": 0, "rx_bad": 0, "rx_dup": 0, "beacons": 0, "rx_bad_reasons": {}}
 
     # ------------------------------------------------------------------ receive
     def on_frame(self, raw: bytes, now: float) -> tuple[p.Frame | None, bool]:
         """Returns (frame, upload). upload=True if the backend should get it."""
         try:
             f = p.decode(raw)
-        except p.DecodeError:
+        except p.DecodeError as e:
             self.stats["rx_bad"] += 1
+            reasons = self.stats["rx_bad_reasons"]
+            key = str(e)[:40]
+            if key in reasons or len(reasons) < 16:
+                reasons[key] = reasons.get(key, 0) + 1
             return None, False
         if p.is_gateway(f.src):
             return f, False                       # another gateway's beacon/ack
