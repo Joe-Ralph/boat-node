@@ -1,75 +1,92 @@
 #pragma once
 #include <stdint.h>
+#include <stddef.h>
+#include "mesh/constants.h"
 
-// All multi-byte fields little-endian. Wire = byte-exact struct copy.
-// Size asserts at the bottom guard against ABI drift.
+// BoatNode mesh protocol v3: decoded frame view + wire sizes.
+//
+// Wire format (little-endian, byte-exact, built by mesh/codec.cpp):
+//
+//   Header, 14 B, every frame:
+//     0 magic u8 (0xBA) | 1 ver u8 (0x03) | 2 type u8 | 3 flags u8
+//     4 src u16 | 6 seq u16 | 8 ts u32 (unix s, 0 = unknown) | 12 hops u8 | 13 ttl u8
+//
+//   POS     hdr | lat i32 lon i32 spd u16 hdg u16 batt u8 gw_hops u8 | crc u16      = 30 B
+//   RELAY   hdr | own location (14 B, as POS body) | n u8 | n x entry(14 B) | crc  = 31 + 14n B
+//           entry = src u16 seq u16 lat i32 lon i32 age u8 (4 s units) batt u8
+//   BEACON  hdr | n_direct u8 n_relayed u8 | (n_direct + n_relayed) x {src u16 seq u16} | crc
+//                                                                                 = 18 + 4n B
+//   SOS     hdr | lat lon spd hdg batt reason u8 trigger_user u16 | hmac[4] | crc = 36 B
+//   ACK     hdr | ack_src u16 ack_seq u16 status u8 | hmac[4] | crc              = 25 B
+//   CANCEL  hdr | cancel_seq u16 trigger_user u16 | hmac[4] | crc                = 24 B
+//
+// CRC16-CCITT covers every byte before it. Relays rewrite it after bumping hops.
+// HMAC-SHA256[:4] covers every byte before the hmac with hops and ttl set to 0,
+// so a relayed copy still verifies. Only the originator and land check HMACs.
 
-#pragma pack(push, 1)
+constexpr size_t HDR_LEN        = 14;
+constexpr size_t LOC_BODY_LEN   = 14;
+constexpr size_t RELAY_ENTRY_LEN = 14;
+constexpr size_t POS_LEN        = HDR_LEN + LOC_BODY_LEN + 2;                 // 30
+constexpr size_t RELAY_LEN(uint8_t n) { return HDR_LEN + LOC_BODY_LEN + 1 + n * RELAY_ENTRY_LEN + 2; }
+constexpr size_t BEACON_LEN(uint8_t n) { return HDR_LEN + 2 + n * 4 + 2; }
+constexpr size_t SOS_LEN        = HDR_LEN + 16 + 4 + 2;                       // 36
+constexpr size_t ACK_LEN        = HDR_LEN + 5 + 4 + 2;                        // 25
+constexpr size_t CANCEL_LEN     = HDR_LEN + 4 + 4 + 2;                        // 24
 
-struct MeshHeader {
-  uint8_t  magic;   // 0xBA
-  uint8_t  ver;     // 0x02
-  uint8_t  type;    // PktType
-  uint16_t src;     // originator mesh_src_id
-  uint16_t dest;    // 0xFFFF = broadcast; originator src for ACK
-  uint16_t seq;     // monotonic per src
-  uint8_t  hops;    // incremented per forward
-  uint8_t  ttl;     // default 4; decrement-and-drop
-  uint32_t ts;      // unix seconds from GPS time
+constexpr size_t OFF_HOPS = 12;
+constexpr size_t OFF_TTL  = 13;
+
+struct Header {
+  uint8_t  type  = 0;
+  uint8_t  flags = 0;
+  uint16_t src   = 0;
+  uint16_t seq   = 0;
+  uint32_t ts    = 0;
+  uint8_t  hops  = 0;
+  uint8_t  ttl   = MESH_TTL_DEFAULT;
 };
 
-struct PosPkt {
-  MeshHeader hdr;          // type = PKT_POS, dest = 0xFFFF
-  int32_t    lat1e7;
-  int32_t    lon1e7;
-  uint16_t   spd_cms;
-  uint16_t   hdg_cdeg;
-  uint8_t    batt_pc;
-  uint8_t    flags;        // bit0 = journey_active
-  uint16_t   user_id;      // profiles.user_short_id
-  uint8_t    name_len;
-  uint8_t    name_utf8[12];
-  uint16_t   crc;          // CRC16-CCITT over bytes 0..(sizeof - 2)
+struct Location {
+  int32_t  lat1e7  = 0;      // 0,0 = no fix
+  int32_t  lon1e7  = 0;
+  uint16_t spd_cms = 0;
+  uint16_t hdg_cdeg = 0;
+  uint8_t  batt_pc = BATT_UNKNOWN;
+  uint8_t  gw_hops = 0xFF;   // steps to land; 0 = in range, 0xFF = unknown (phase 3)
 };
 
-struct SosPkt {
-  MeshHeader hdr;             // type = PKT_SOS, dest = 0xFFFF
-  int32_t    lat1e7;
-  int32_t    lon1e7;
-  uint16_t   spd_cms;
-  uint16_t   hdg_cdeg;
-  uint8_t    batt_pc;
-  uint8_t    reason;          // 0=manual, 1=MOB, 2=engine, 3=medical, ...
-  uint16_t   trigger_user_id; // profiles.user_short_id
-  uint8_t    hmac[4];         // HMAC-SHA256(secret, bytes 0..offsetof(hmac))[:4]
-  uint16_t   crc;
+struct RelayEntry {
+  uint16_t src    = 0;
+  uint16_t seq    = 0;
+  int32_t  lat1e7 = 0;
+  int32_t  lon1e7 = 0;
+  uint8_t  age_4s = 0;       // how old the location was when carried, in 4 s units
+  uint8_t  batt_pc = BATT_UNKNOWN;
 };
 
-struct AckPkt {
-  MeshHeader hdr;             // type = PKT_ACK, dest = originator's src
-  uint16_t   ack_src;
-  uint16_t   ack_seq;
-  uint8_t    status;          // SosStatus
-  uint8_t    reserved;
-  uint8_t    hmac[4];         // signed with ORIGINATOR's secret
-  uint16_t   crc;
+struct AckRef {
+  uint16_t src = 0;
+  uint16_t seq = 0;
 };
 
-struct CancelPkt {
-  MeshHeader hdr;             // type = PKT_CANCEL, dest = 0xFFFF
-  uint16_t   cancel_seq;
-  uint16_t   trigger_user_id; // CREW may cancel only own (= trigger_user_id matches)
-  uint8_t    hmac[4];
-  uint16_t   crc;
+struct Frame {
+  Header   hdr;
+  // POS, RELAY (own), SOS
+  Location loc;
+  // RELAY
+  uint8_t    n_entries = 0;
+  RelayEntry entries[RELAY_MAX_ENTRIES];
+  // BEACON: acks[0..n_direct) heard directly, acks[n_direct..n_direct+n_relayed) carried by a relay
+  uint8_t  n_direct  = 0;
+  uint8_t  n_relayed = 0;
+  AckRef   acks[BEACON_MAX_ACKS];
+  // SOS / CANCEL
+  uint8_t  reason       = 0;
+  uint16_t trigger_user = 0;
+  uint16_t cancel_seq   = 0;
+  // ACK
+  uint16_t ack_src  = 0;
+  uint16_t ack_seq  = 0;
+  uint8_t  status   = 0;
 };
-
-#pragma pack(pop)
-
-// Wire sizes. Spec table prose under §"Packet Formats" had POS/SOS/ACK math
-// drift; ground truth is the layout above. Edge function + ChirpStack codec
-// must agree to these constants, not the prose.
-static_assert(sizeof(MeshHeader) == 15, "MeshHeader must be 15 bytes");
-static_assert(sizeof(PosPkt)     == 46, "PosPkt must be 46 bytes");
-static_assert(sizeof(SosPkt)     == 37, "SosPkt must be 37 bytes (spec prose says 36; layout sums to 37)");
-static_assert(sizeof(AckPkt)     == 27, "AckPkt must be 27 bytes (spec prose says 25; layout sums to 27)");
-static_assert(sizeof(CancelPkt)  == 25, "CancelPkt must be 25 bytes");

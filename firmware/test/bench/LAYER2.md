@@ -1,3 +1,5 @@
+> Superseded for protocol v3 by V3_BENCH.md. Kept for the v2 design history.
+
 # Layer 2 — single-device bench tests
 
 Run on 3 separate boat units. Each row must pass on all 3 before promotion.

@@ -1,0 +1,292 @@
+// BoatNode v3 boat firmware for the original v1 PCB.
+//
+// All protocol decisions live in node/BoatNode (hardware-free, host-tested).
+// This file only wires it to the radio, GPS, button, status light, battery
+// sense, Bluetooth and the clock. No delay() in the radio path.
+
+#include <Arduino.h>
+#include <Preferences.h>
+#include <TinyGPS++.h>
+#include <BLEDevice.h>
+#include <BLEServer.h>
+#include <BLEUtils.h>
+#include <BLE2902.h>
+#include <esp_task_wdt.h>
+#include <esp_system.h>
+
+#include "app/board.h"
+#include "app/lora_radio.h"
+#include "node/boat_node.h"
+
+#ifndef DEFAULT_JOURNEY_ACTIVE
+#define DEFAULT_JOURNEY_ACTIVE 0
+#endif
+
+namespace {
+
+constexpr uint32_t WDT_TIMEOUT_S     = 15;
+constexpr uint32_t SOS_HOLD_MS       = 3000;   // hold the button 3 s for SOS / cancel
+constexpr uint32_t BATT_EVERY_MS     = 10000;
+constexpr uint32_t BLE_NOTIFY_MS     = 1000;
+constexpr uint32_t GPS_FIX_MAX_AGE_MS = 10000;
+
+// Same service/characteristics as the earlier firmware so the app keeps working.
+#define SERVICE_UUID   "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
+#define CHAR_DATA_UUID "beb5483e-36e1-4688-b7f5-ea07361b26a8"
+#define CHAR_CMD_UUID  "8246d623-6447-4ec6-8c46-d2432924151a"
+
+LoraRadio      radio;
+BoatNode       node;
+TinyGPSPlus    gps;
+HardwareSerial gpsSerial(1);
+Preferences    prefs;
+
+BLECharacteristic* dataChar = nullptr;
+volatile bool bleConnected = false;
+volatile int  pendingJourney = -1;      // set from the BLE task, applied in loop()
+
+uint16_t savedSosSeq = 0;
+uint8_t  lbtTries = 0;
+uint32_t nextTxTryMs = 0;
+
+// ---------------------------------------------------------------------------
+// Identity
+// ---------------------------------------------------------------------------
+void loadIdentity(BoatConfig& cfg) {
+  prefs.begin("boat_cfg", false);
+
+  uint32_t src = prefs.getUInt("mesh_src_id", 0);
+  if (src == 0 || src > ADDR_BOAT_MAX) {
+    // Not provisioned by the app yet: derive a stable id from the chip MAC.
+    const uint64_t mac = ESP.getEfuseMac();          // bytes 0..5, byte 5 = last
+    src = (uint32_t)((mac >> 32) & 0xFFFF) % ADDR_BOAT_MAX;
+    if (src == 0) src = 1;
+  }
+  cfg.src = (uint16_t)src;
+
+#if BENCH_SHARED_KEY
+  memcpy(cfg.key, "BoatNodeBenchKey", 16);     // bench only: matches bench_gateway
+#else
+  if (prefs.getBytes("hmac_secret", cfg.key, 16) != 16) {
+    for (int i = 0; i < 16; i += 4) { const uint32_t r = esp_random(); memcpy(cfg.key + i, &r, 4); }
+    prefs.putBytes("hmac_secret", cfg.key, 16);
+  }
+#endif
+
+  savedSosSeq = prefs.getUShort("last_sos_seq", 0);
+  cfg.last_sos_seq = savedSosSeq;
+}
+
+// ---------------------------------------------------------------------------
+// GPS -> node
+// ---------------------------------------------------------------------------
+uint32_t daysFromCivil(int y, unsigned m, unsigned d) {
+  y -= m <= 2;
+  const int era = (y >= 0 ? y : y - 399) / 400;
+  const unsigned yoe = (unsigned)(y - era * 400);
+  const unsigned doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+  const unsigned doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return (uint32_t)(era * 146097 + (int)doe - 719468);
+}
+
+void pumpGps(uint32_t now) {
+  while (gpsSerial.available()) gps.encode(gpsSerial.read());
+
+  const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
+  node.set_fix(fix,
+               (int32_t)(gps.location.lat() * 1e7),
+               (int32_t)(gps.location.lng() * 1e7),
+               gps.speed.isValid() ? (uint16_t)(gps.speed.mps() * 100) : 0,
+               gps.course.isValid() ? (uint16_t)(gps.course.deg() * 100) : 0);
+
+  if (gps.date.isUpdated() && gps.time.isUpdated() && gps.date.isValid() &&
+      gps.time.isValid() && gps.date.year() >= 2024) {
+    const uint32_t unix_s = daysFromCivil(gps.date.year(), gps.date.month(), gps.date.day()) * 86400u +
+                            gps.time.hour() * 3600u + gps.time.minute() * 60u + gps.time.second();
+    node.set_unix_time(unix_s, now);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Battery
+// ---------------------------------------------------------------------------
+uint8_t readBatteryPct() {
+#if HAS_BATT_SENSE
+  const float v = analogReadMilliVolts(PIN_BATT_ADC) * BATT_DIVIDER / 1000.0f;
+  if (v <= 3.3f) return 0;
+  if (v >= 4.15f) return 100;
+  return (uint8_t)((v - 3.3f) / (4.15f - 3.3f) * 100.0f);
+#else
+  return BATT_UNKNOWN;            // v1 PCB has no divider yet
+#endif
+}
+
+// ---------------------------------------------------------------------------
+// Button: hold 3 s = SOS; hold 3 s again while SOS is active = cancel
+// ---------------------------------------------------------------------------
+void pollButton(uint32_t now) {
+  static uint32_t downSince = 0;
+  static bool fired = false;
+  const bool down = digitalRead(PIN_BUTTON) == LOW;
+  if (!down) { downSince = 0; fired = false; return; }
+  if (downSince == 0) downSince = now;
+  if (!fired && now - downSince >= SOS_HOLD_MS) {
+    fired = true;
+    if (node.sos_phase() == SosPhase::ACTIVE) {
+      node.cancel_sos(now);
+    } else {
+      node.trigger_sos(/*reason=*/0, /*user_id=*/0, now);
+      if (node.sos_seq() != savedSosSeq) {
+        savedSosSeq = node.sos_seq();
+        prefs.putUShort("last_sos_seq", savedSosSeq);
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Status light (WS2812B)
+// ---------------------------------------------------------------------------
+void showLed(uint32_t now) {
+  uint8_t r = 0, g = 0, b = 0;
+  switch (node.led(now)) {
+    case LedPattern::SOS_ACTIVE: if ((now / 150) % 2) r = 80; break;               // red fast
+    case LedPattern::SOS_ACKED:  g = (uint8_t)(10 + 50 * ((now / 40) % 25) / 24); break;  // green pulse
+    case LedPattern::IN_RANGE:   g = 25; break;                                    // green
+    case LedPattern::RELAYED:    if ((now / 500) % 2) b = 40; break;               // blue blink
+    case LedPattern::ISOLATED:   r = 40; g = 18; break;                            // amber
+  }
+  static uint32_t last = 0;
+  const uint32_t key = (uint32_t)r << 16 | g << 8 | b;
+  if (key != last) { neopixelWrite(PIN_LED, r, g, b); last = key; }
+}
+
+const char* linkText(uint32_t now) {
+  if (node.sos_phase() == SosPhase::ACTIVE) return "SOS";
+  if (node.sos_phase() == SosPhase::ACKED)  return "SOS-ACK";
+  switch (node.link(now)) {
+    case LinkPhase::IN_RANGE: return "InRange";
+    case LinkPhase::RELAYED:  return "Relayed";
+    default:                  return "Alone";
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Bluetooth (unchanged service so the current app still connects)
+// TODO(phase 1b): crew/owner auth (ble/auth) before allowing SOS over BLE.
+// ---------------------------------------------------------------------------
+class ServerCB : public BLEServerCallbacks {
+  void onConnect(BLEServer*) override { bleConnected = true; }
+  void onDisconnect(BLEServer* s) override { bleConnected = false; s->startAdvertising(); }
+};
+
+class CmdCB : public BLECharacteristicCallbacks {
+  void onWrite(BLECharacteristic* c) override {
+    const std::string v = c->getValue();
+    if (v == "START_JOURNEY") pendingJourney = 1;
+    else if (v == "END_JOURNEY") pendingJourney = 0;
+  }
+};
+
+void startBle() {
+  BLEDevice::init("Neduvaai-Node");
+  BLEServer* server = BLEDevice::createServer();
+  server->setCallbacks(new ServerCB());
+  BLEService* svc = server->createService(SERVICE_UUID);
+  dataChar = svc->createCharacteristic(CHAR_DATA_UUID,
+      BLECharacteristic::PROPERTY_READ | BLECharacteristic::PROPERTY_NOTIFY);
+  dataChar->addDescriptor(new BLE2902());
+  BLECharacteristic* cmd = svc->createCharacteristic(CHAR_CMD_UUID, BLECharacteristic::PROPERTY_WRITE);
+  cmd->setCallbacks(new CmdCB());
+  svc->start();
+  BLEDevice::getAdvertising()->addServiceUUID(SERVICE_UUID);
+  BLEDevice::getAdvertising()->start();
+}
+
+void notifyBle(uint32_t now) {
+  static uint32_t last = 0;
+  if (!bleConnected || now - last < BLE_NOTIFY_MS) return;
+  last = now;
+  char msg[96];
+  snprintf(msg, sizeof msg, "S:%u,Lat:%.5f,Lon:%.5f,Bat:%d,St:%s,Id:%u",
+           (unsigned)gps.satellites.value(), gps.location.lat(), gps.location.lng(),
+           (int)readBatteryPct(), linkText(now), (unsigned)node.src());
+  dataChar->setValue((uint8_t*)msg, strlen(msg));
+  dataChar->notify();
+}
+
+// ---------------------------------------------------------------------------
+// Radio pump: receive everything, send one queued frame when the channel is free
+// ---------------------------------------------------------------------------
+void pumpRadio(uint32_t now) {
+  uint8_t buf[MAX_FRAME_LEN];
+  float snr = 0, rssi = 0;
+  for (size_t len; (len = radio.receive(buf, sizeof buf, &snr, &rssi)) != 0;)
+    node.on_rx(buf, len, snr, now);
+
+  if ((int32_t)(now - nextTxTryMs) < 0) return;
+  const size_t len = node.peek_tx(buf);
+  if (!len) return;
+
+  // Listen before talk; after LBT_MAX_TRIES busy checks, send anyway.
+  if (lbtTries < LBT_MAX_TRIES && !radio.channel_free()) {
+    ++lbtTries;
+    nextTxTryMs = now + random(LBT_BACKOFF_MIN_MS, LBT_BACKOFF_MAX_MS + 1);
+    return;
+  }
+  lbtTries = 0;
+  radio.send(buf, len);       // a failed send is dropped; locations repeat anyway
+  node.tx_done();
+}
+
+}  // namespace
+
+void setup() {
+  Serial.begin(115200);
+  pinMode(PIN_BUTTON, INPUT_PULLUP);
+  neopixelWrite(PIN_LED, 20, 20, 20);
+
+  BoatConfig cfg;
+  loadIdentity(cfg);
+
+  bool ok = false;
+  for (int i = 0; i < 3 && !ok; ++i) { ok = radio.begin(); if (!ok) delay(500); }
+  if (!ok) {
+    for (int i = 0; i < 3; ++i) { neopixelWrite(PIN_LED, 80, 0, 0); delay(200); neopixelWrite(PIN_LED, 0, 0, 0); delay(200); }
+    ESP.restart();                                   // the radio is the whole point
+  }
+
+  gpsSerial.setRxBufferSize(1024);                   // covers a 0.6 s blocking send at 9600 baud
+  gpsSerial.begin(GPS_BAUD, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
+  analogReadResolution(12);
+
+  node.begin(cfg, millis());
+  node.set_journey(DEFAULT_JOURNEY_ACTIVE);
+  node.set_battery(readBatteryPct());
+
+  startBle();
+
+  // Brownout detector stays enabled (Arduino-ESP32 default). Task watchdog:
+  esp_task_wdt_init(WDT_TIMEOUT_S, true);
+  esp_task_wdt_add(nullptr);
+
+  Serial.printf("[boat] v3 mesh id %u, journey %s\n", cfg.src, DEFAULT_JOURNEY_ACTIVE ? "on" : "off");
+}
+
+void loop() {
+  const uint32_t now = millis();
+  esp_task_wdt_reset();
+
+  if (pendingJourney >= 0) { node.set_journey(pendingJourney == 1); pendingJourney = -1; }
+
+  pumpGps(now);
+  pollButton(now);
+
+  static uint32_t lastBatt = 0;
+  if (now - lastBatt >= BATT_EVERY_MS) { lastBatt = now; node.set_battery(readBatteryPct()); }
+
+  node.tick(now);
+  pumpRadio(now);
+  showLed(now);
+  notifyBle(now);
+}
