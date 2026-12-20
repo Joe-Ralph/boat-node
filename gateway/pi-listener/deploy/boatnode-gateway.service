@@ -1,0 +1,17 @@
+[Unit]
+Description=BoatNode land gateway listener (mesh v3)
+After=network-online.target lora_pkt_fwd.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=boatnode
+EnvironmentFile=/etc/boatnode-gateway.env
+WorkingDirectory=/opt/boatnode-gateway
+ExecStart=/usr/bin/python3 -m boatnode_gw.main
+Restart=always
+RestartSec=5
+StateDirectory=boatnode-gateway
+
+[Install]
+WantedBy=multi-user.target
