@@ -47,6 +47,7 @@ public:
   void set_unix_time(uint32_t unix_s, uint32_t now_ms);    // from GPS
   void set_battery(uint8_t pct);                           // BATT_UNKNOWN if no sensor
   void set_journey(bool active) { journey_ = active; }     // own location only sent when true
+  bool journey() const { return journey_; }
   void trigger_sos(uint8_t reason, uint16_t user_id, uint32_t now_ms);
   void cancel_sos(uint32_t now_ms);
 
