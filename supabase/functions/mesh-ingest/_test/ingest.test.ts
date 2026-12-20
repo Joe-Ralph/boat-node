@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decode, encodeAck, hex, T, verifySignature } from "../_lib/codec.ts";
-import { handleBatch, tokenOk, type Db, type LocationRow, type SosRow } from "../_lib/ingest.ts";
+import { cleanStats, handleBatch, tokenOk, type Db, type FrameLogRow, type LocationRow, type SosRow } from "../_lib/ingest.ts";
 
 const FIX = JSON.parse(readFileSync(new URL("../../../../protocol/fixtures/v3_frames.json", import.meta.url), "utf8"));
 const F: Record<string, Uint8Array> = Object.fromEntries(
@@ -127,4 +127,60 @@ test("gateway token compare", () => {
   assert.equal(tokenOk("ab", "abc"), false);
   assert.equal(tokenOk(null, "abc"), false);
   assert.equal(tokenOk("abc", undefined), false);
+});
+
+// ---- v12: the console's frame log and the gateway heartbeat --------------------------------
+class LoggingDb extends MockDb {
+  logged: FrameLogRow[] = [];
+  beats: Array<[string, number, number, Record<string, unknown> | null]> = [];
+  failLog = false;
+  async logFrames(rows: FrameLogRow[]) { if (this.failLog) throw new Error("db down"); this.logged.push(...rows); }
+  async gatewayHeartbeat(id: string, src: number, n: number, stats: Record<string, unknown> | null) {
+    this.beats.push([id, src, n, stats]);
+  }
+}
+
+test("frame log: every frame, rejected and undecodable ones too, with what land did", async () => {
+  const db = new LoggingDb();
+  const b = batch("relay_off_journey", "sos_tampered");
+  b.frames.push({ raw: "ba03ff", snr: -12, rssi: -124, rx_at: NOW } as never);
+  await handleBatch(db, b, NOW);
+  assert.deepEqual(db.logged.map((r) => [r.kind, r.src, r.result]), [
+    ["relay", 100, "own_position_private"], ["carried", 102, "ok"],
+    ["sos", 101, "bad_signature"], ["bad", null, "bad_frame:bad size"],
+  ]);
+  const own = db.logged[0];
+  assert.equal(own.flags! & 4, 0);                       // journey flag off is visible to the console
+  assert.equal(own.snr, 6.5); assert.equal(own.rssi, -80);
+  assert.equal(own.raw, hex.fromBytes(F.relay_off_journey));
+  const carried = db.logged[1];
+  assert.deepEqual([carried.via_src, carried.hops, carried.raw], [100, own.hops! + 1, null]);
+  assert.equal(db.logged[3].rx_at, new Date(NOW * 1000).toISOString());
+  assert.deepEqual(db.seen, []);                         // heartbeat used instead of gatewaySeen
+  assert.deepEqual(db.beats, [["harbour-1", 0xfff0, 3, null]]);
+});
+
+test("frame log: SOS keeps reason, receivers and land's answer status", async () => {
+  const db = new LoggingDb();
+  await handleBatch(db, batch("sos_hop1"), NOW, () => 5);
+  assert.deepEqual(db.logged[0].detail, { reason: 1, trigger_user: 555, receivers: 2, ack_status: 0 });
+  assert.equal(db.logged[0].result, "ok");
+});
+
+test("heartbeat: empty batch with stats, oversized stats refused", async () => {
+  const db = new LoggingDb();
+  const stats = { version: "0.3.0", rx: 12, drops: { wrong_channel: 3 }, spool_pending: 0 };
+  const out = await handleBatch(db, { gateway_id: "harbour-1", gateway_src: 0xfff0, frames: [], stats }, NOW);
+  assert.deepEqual(out, { results: [], tx: [] });
+  assert.deepEqual(db.beats[0], ["harbour-1", 0xfff0, 0, stats]);
+  assert.deepEqual(cleanStats({ big: "x".repeat(9000) }), { error: "stats too large" });
+  assert.equal(cleanStats([1, 2]), null);
+});
+
+test("frame log failure never loses a boat's frame or its ACK", async () => {
+  const db = new LoggingDb();
+  db.failLog = true;
+  const out = await handleBatch(db, batch("sos"), NOW);
+  assert.equal(out.results[0].result, "ok");
+  assert.equal(out.tx.length, 1);
 });
