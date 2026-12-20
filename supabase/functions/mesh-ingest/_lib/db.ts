@@ -31,5 +31,12 @@ export function makeDb(): Db {
     async gatewaySeen(id, src, frames) {
       await rpc("mesh_gateway_seen", { p_id: id, p_src: src, p_frames: frames });
     },
+    // v12 (schema v12 applied): frame log + heartbeat with the listener's stats.
+    async logFrames(rows) {
+      await rpc("mesh_log_frames", { p_frames: rows });
+    },
+    async gatewayHeartbeat(id, src, frames, stats) {
+      await rpc("mesh_gateway_heartbeat", { p_id: id, p_src: src, p_frames: frames, p_stats: stats });
+    },
   };
 }

@@ -134,13 +134,84 @@ class UplinkTests(unittest.TestCase):
             self.assertEqual(u.pending(), 0)
 
 
+class ConsoleStatsTests(unittest.TestCase):
+    """What the listener reports for the admin console (v0.3)."""
+
+    def test_classify_splits_ours_from_dropped(self):
+        def rx(**kw):
+            base = {"stat": 1, "modu": "LORA", "datr": "SF9BW125", "freq": 865.2, "rssi": -90, "lsnr": 5,
+                    "data": base64.b64encode(F["pos_relay_req"]).decode()}
+            base.update(kw)
+            return base
+        pkt = semtech.Packet(semtech.PUSH_DATA, 1, b"\0" * 8, {"rxpk": [
+            rx(), rx(stat=-1), rx(freq=865.4, datr="SF7BW125", rssi=-71), rx(datr="SF12BW125"), rx(modu="FSK")]})
+        good, drops = semtech.classify(pkt, 865.2, "SF9BW125")
+        self.assertEqual([g[0] for g in good], [F["pos_relay_req"]])
+        self.assertEqual([(d.reason, d.freq, d.datr) for d in drops], [
+            ("crc_failed", 865.2, "SF9BW125"), ("wrong_freq", 865.4, "SF7BW125"),
+            ("wrong_datr", 865.2, "SF12BW125"), ("not_lora", 865.2, "SF9BW125")])
+
+    def test_stats_count_drops_and_bad_frames(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = Service(Config({"BOATNODE_SPOOL": os.path.join(d, "s.jsonl")}), wall=lambda: 1000.0)
+            for _ in range(3):
+                svc.note_drop(semtech.Drop("wrong_freq", 865.4, "SF7BW125", -2.0, -71.0))
+            svc.on_frame(b"\xba\x02junk-from-v2-firmware", 1.0, -100.0)
+            st = svc.stats()
+        self.assertEqual(st["drops"], [{"reason": "wrong_freq", "freq": 865.4, "datr": "SF7BW125",
+                                        "count": 3, "last_at": 1000, "snr": -2.0, "rssi": -71.0}])
+        self.assertEqual(st["rx_bad"], 1)
+        self.assertEqual(st["rx_bad_reasons"], {"not a v3 BoatNode frame": 1})
+        self.assertEqual(st["config"]["datr"], "SF9BW125")
+        self.assertEqual(st["version"], "0.3.0")
+
+    def test_heartbeat_when_idle_and_stats_in_every_post(self):
+        posts = []
+
+        class Resp:
+            def read(self): return b'{"tx": []}'
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+
+        def opener(req, timeout):
+            posts.append(json.loads(req.data))
+            return Resp()
+
+        with tempfile.TemporaryDirectory() as d:
+            u = Uplink("https://example.invalid/", "t", "gw", 0xFFF0, os.path.join(d, "s.jsonl"),
+                       opener=opener, stats=lambda: {"version": "0.3.0"}, heartbeat_s=60)
+            u.flush(now=1000)                                   # idle: first heartbeat
+            u.flush(now=1030)                                   # too soon for another
+            u.enqueue(F["pos_relay_req"], 5.0, -80, 1.0)
+            u.flush(now=1031)                                   # a real batch
+            u.flush(now=1100)                                   # idle again, 69 s later
+        self.assertEqual([len(p["frames"]) for p in posts], [0, 1, 0])
+        self.assertEqual(posts[1]["stats"]["version"], "0.3.0")
+        self.assertEqual(posts[1]["stats"]["spool_pending"], 1)
+        self.assertEqual(posts[2]["stats"]["spool_pending"], 0)
+
+    def test_upload_errors_are_reported(self):
+        def opener(req, timeout):
+            raise OSError("network is unreachable")
+        with tempfile.TemporaryDirectory() as d:
+            u = Uplink("https://example.invalid/", "t", "gw", 0xFFF0, os.path.join(d, "s.jsonl"),
+                       opener=opener, stats=lambda: {})
+            u.flush(now=1000)
+            st = u._stats()
+        self.assertEqual((st["uplink_failures"], st["uplink_failures_total"]), (1, 1))
+        self.assertIn("network is unreachable", st["last_error"])
+
+
 class _Backend(BaseHTTPRequestHandler):
     frames: list = []
     tokens: list = []
+    stats: list = []
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers["content-length"])))
         _Backend.tokens.append(self.headers.get("x-gateway-token"))
+        if body.get("stats"):
+            _Backend.stats.append(body["stats"])
         _Backend.frames.extend(body["frames"])
         tx = [F["ack"].hex()] if any(bytes.fromhex(f["raw"])[2] == p.SOS for f in body["frames"]) else []
         out = json.dumps({"results": [], "tx": tx}).encode()
@@ -160,7 +231,7 @@ class EndToEndTests(unittest.TestCase):
     def test_forwarder_to_backend_and_back(self):
         http = HTTPServer(("127.0.0.1", 0), _Backend)
         threading.Thread(target=http.serve_forever, daemon=True).start()
-        _Backend.frames, _Backend.tokens = [], []
+        _Backend.frames, _Backend.tokens, _Backend.stats = [], [], []
         with tempfile.TemporaryDirectory() as d:
             env = {"BOATNODE_UDP_PORT": "0", "BOATNODE_BACKEND_URL": f"http://127.0.0.1:{http.server_port}/",
                    "BOATNODE_GATEWAY_TOKEN": "secret-token", "BOATNODE_SPOOL": os.path.join(d, "spool.jsonl"),
@@ -180,6 +251,9 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(any((100, 41) in b.acks_direct for b in beacons))
         txpk = json.loads(next(r for r in received if r[3] == semtech.PULL_RESP)[4:])["txpk"]
         self.assertEqual((txpk["freq"], txpk["datr"], txpk["ipol"], txpk["imme"]), (865.2, "SF9BW125", False, True))
+        # the console hears about the two packets the listener dropped
+        drops = {(d["reason"], d["freq"]) for d in _Backend.stats[-1]["drops"]}
+        self.assertEqual(drops, {("crc_failed", 865.2), ("wrong_freq", 865.0625)})
 
     async def _run(self, cfg):
         svc = Service(cfg)

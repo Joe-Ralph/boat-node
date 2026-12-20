@@ -49,20 +49,45 @@ def ack(packet: Packet) -> bytes | None:
     return None
 
 
+class Drop:
+    """A packet the radio heard that is not ours to pass on (kept for the console's debug view)."""
+    __slots__ = ("reason", "freq", "datr", "snr", "rssi")
+
+    def __init__(self, reason: str, freq: float, datr: str, snr: float, rssi: float):
+        self.reason, self.freq, self.datr, self.snr, self.rssi = reason, freq, datr, snr, rssi
+
+
+def classify(packet: Packet, freq_mhz: float, datr: str):
+    """Split a PUSH_DATA into ([(raw, snr, rssi)] on our channel and CRC-good, [Drop])."""
+    good, drops = [], []
+    if packet.ident != PUSH_DATA or not packet.payload:
+        return good, drops
+    for rx in packet.payload.get("rxpk", []) or []:
+        try:
+            freq = float(rx.get("freq", 0))
+            snr, rssi = float(rx.get("lsnr", 0.0)), float(rx.get("rssi", 0.0))
+        except (TypeError, ValueError):
+            continue
+        rx_datr = str(rx.get("datr", ""))
+        if rx.get("modu") != "LORA":
+            drops.append(Drop("not_lora", freq, rx_datr, snr, rssi))
+        elif abs(freq - freq_mhz) > 0.01:
+            drops.append(Drop("wrong_freq", freq, rx_datr, snr, rssi))
+        elif rx_datr != datr:
+            drops.append(Drop("wrong_datr", freq, rx_datr, snr, rssi))
+        elif rx.get("stat") != 1:
+            drops.append(Drop("crc_failed" if rx.get("stat") == -1 else "no_crc", freq, rx_datr, snr, rssi))
+        else:
+            try:
+                good.append((base64.b64decode(rx.get("data", "")), snr, rssi))
+            except ValueError:
+                drops.append(Drop("bad_base64", freq, rx_datr, snr, rssi))
+    return good, drops
+
+
 def rx_frames(packet: Packet, freq_mhz: float, datr: str):
     """Yield (raw bytes, snr, rssi) for CRC-good LoRa packets on our channel."""
-    if packet.ident != PUSH_DATA or not packet.payload:
-        return
-    for rx in packet.payload.get("rxpk", []) or []:
-        if rx.get("stat") != 1 or rx.get("modu") != "LORA" or rx.get("datr") != datr:
-            continue
-        if abs(float(rx.get("freq", 0)) - freq_mhz) > 0.01:
-            continue
-        try:
-            raw = base64.b64decode(rx.get("data", ""))
-        except ValueError:
-            continue
-        yield raw, float(rx.get("lsnr", 0.0)), float(rx.get("rssi", 0.0))
+    yield from classify(packet, freq_mhz, datr)[0]
 
 
 def pull_resp(frame: bytes, freq_mhz: float, datr: str, codr: str, power_dbm: int, rfch: int = 0) -> bytes:
