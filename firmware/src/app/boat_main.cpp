@@ -216,6 +216,57 @@ void notifyBle(uint32_t now) {
 }
 
 // ---------------------------------------------------------------------------
+// USB provisioning (needs the board on a cable, so physical access).
+//   ID?                          -> "ID <mesh id>"
+//   PROVISION <id> <32 hex>      -> stores id + secret, replies "OK", restarts
+// tools/provision_boat.py drives this and registers the same values in Supabase.
+// The secret is never printed.
+// ---------------------------------------------------------------------------
+int hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+void handleUsbLine(const char* line) {
+  if (strcmp(line, "ID?") == 0) {
+    Serial.printf("ID %u\n", (unsigned)node.src());
+    return;
+  }
+  unsigned id = 0;
+  char keyHex[40] = {0};
+  if (sscanf(line, "PROVISION %u %39s", &id, keyHex) == 2) {
+    uint8_t key[16];
+    bool ok = id >= 1 && id <= ADDR_BOAT_MAX && strlen(keyHex) == 32;
+    for (int i = 0; ok && i < 16; ++i) {
+      const int hi = hexNibble(keyHex[2 * i]), lo = hexNibble(keyHex[2 * i + 1]);
+      if (hi < 0 || lo < 0) ok = false; else key[i] = (uint8_t)(hi << 4 | lo);
+    }
+    if (!ok) { Serial.println("ERR bad id or key"); return; }
+    prefs.putUInt("mesh_src_id", id);
+    prefs.putBytes("hmac_secret", key, 16);
+    prefs.putUShort("last_sos_seq", 0);
+    Serial.println("OK");
+    Serial.flush();
+    delay(100);
+    ESP.restart();
+  }
+  if (line[0]) Serial.println("ERR unknown command");
+}
+
+void pollUsb() {
+  static char buf[80];
+  static uint8_t n = 0;
+  while (Serial.available()) {
+    const char c = (char)Serial.read();
+    if (c == '\r') continue;
+    if (c == '\n') { buf[n] = 0; handleUsbLine(buf); n = 0; }
+    else if (n < sizeof(buf) - 1) buf[n++] = c;
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Radio pump: receive everything, send one queued frame when the channel is free
 // ---------------------------------------------------------------------------
 void pumpRadio(uint32_t now) {
@@ -281,6 +332,7 @@ void loop() {
 
   pumpGps(now);
   pollButton(now);
+  pollUsb();
 
   static uint32_t lastBatt = 0;
   if (now - lastBatt >= BATT_EVERY_MS) { lastBatt = now; node.set_battery(readBatteryPct()); }

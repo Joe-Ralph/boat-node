@@ -1,8 +1,9 @@
 # BoatNode: gateway beacon and in-range relay plan (original board)
 
-> **Status (20 Dec 2026):** phases 0 and 1 are implemented on branch `claude/boatnode-hybrid-v3`
-> (firmware/src/mesh, firmware/src/node, firmware/src/app). Host tests and a fleet simulation pass;
-> not yet flashed to hardware. The beacon lists acknowledgements in two groups (heard directly /
+> **Status (20 Dec 2026):** phases 0, 1 and 2 are implemented on branch `claude/boatnode-hybrid-v3`:
+> firmware (firmware/src), Pi listener (gateway/pi-listener), backend (backend/migrations v11 +
+> supabase/functions/mesh-ingest), provisioning (firmware/tools/provision_boat.py). Host tests,
+> a fleet simulation and a local-Postgres run pass; not yet flashed or run on the Pi. The beacon lists acknowledgements in two groups (heard directly /
 > carried by a relay), so a boat that land only hears through a neighbour never counts itself in range.
 
 

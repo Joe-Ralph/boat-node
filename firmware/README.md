@@ -32,6 +32,18 @@ pio run -e bench_gateway          # bench land gateway (spare v1 board)
 pio test -e native                # host unit tests + fleet simulation
 ```
 
+## Provisioning (mesh id + secret, board and backend together)
+
+```
+pip install pyserial
+export SUPABASE_URL=https://YOUR-PROJECT.supabase.co SUPABASE_SERVICE_ROLE_KEY=...
+python3 tools/provision_boat.py --port /dev/ttyUSB0 --boat-id <boats.id>
+```
+
+Over USB the board also answers `ID?`. Bench builds (`BENCH_SHARED_KEY`) ignore the stored
+secret and use the bench key, so register bench boats with secret
+`426f61744e6f646542656e63684b6579` (hex of "BoatNodeBenchKey").
+
 ## Status light
 
 | Light | Meaning |
@@ -51,6 +63,6 @@ Hold 3 s: SOS. Hold 3 s again while SOS is active: cancel.
 - **Battery %**: the v1 PCB has no divider. Build with `-D HAS_BATT_SENSE=1` after the respin adds 1M/1M on IO34.
 - **Bluetooth**: the same service as before (status notify, START_JOURNEY / END_JOURNEY). SOS over
   Bluetooth waits for crew/owner sign-in (`src/ble/auth`), so a stranger can't raise an SOS.
-- **Identity**: without app provisioning a boat uses an id from its chip MAC and makes its own
-  secret; the backend must learn both (phase 2) before land can verify that boat's SOS.
+- **Identity**: an unprovisioned boat uses an id from its chip MAC and makes its own secret,
+  which land doesn't know, so land can't answer its SOS. Provision every boat first (below).
 - **Power**: the radio listens all the time; a week on 2x 18650 needs CAD-based listening later.
