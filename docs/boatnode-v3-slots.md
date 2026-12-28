@@ -1,9 +1,11 @@
 # BoatNode v3 with time slots
 
-Date: 28 Dec 2026, second version. Branch `claude/boatnode-mesh-slots-2`, on top of the first version
-(`claude/boatnode-mesh-slots`) and `claude/boatnode-hybrid-v3`. Part 8 says what the second one changed.
+Date: 28 Dec 2026, third version. Branch `claude/boatnode-any-boat`, on top of the second
+(`claude/boatnode-mesh-slots-2`), the first (`claude/boatnode-mesh-slots`) and `claude/boatnode-hybrid-v3`.
+Part 8 says what the second one changed, part 9 what the third one did so that the size and build of a
+boat matter less, and part 10 what no firmware can do about them.
 Builds on `boatnode-v3-relay.md`; where the two differ, this one holds. Same board (ESP32, one
-RFM95), same gateway, same channel and settings (865.2 MHz, SF9, 14 dBm). No chip has run it yet:
+RFM95), same gateway, same channel and settings (865.2 MHz, SF9), but 17 dBm since the third version. No chip has run it yet:
 the figures come from simulated fleets, see part 6.
 
 ## 1. Why
@@ -48,10 +50,10 @@ slots of 0.5 s for boats.
 - **PACK** (type 0x09, up to 71 bytes) carries 7 neighbours in one slot, where the old frame fits 3.
   A carried position is exact to about 10 m, a boat's own as before. The Pi listener turns it into old frames,
   so **the backend needs no change**. Of a carried boat's battery only "low" gets through, as 5%.
-- Boats closer to land carry for those farther out, over more than one step (`gw_hops`).
-- Boats one step out that have heard any beacon in the last 10 minutes also carry for each other. Land
-  hears about a third of what those at the edge send, and their frames have room when those of the
-  boats in range are full.
+- Boats closer to land carry for those farther out, over up to 8 steps (`gw_hops`; 3 before the third version).
+- Boats one step out or more also carry for others as far out as themselves. Of two boats with the same
+  step count one often gets through where the other doesn't, and their frames have room when those of
+  the boats closer in are full.
 - A location's sequence number is the time in units of 30 s, so it goes on after a restart.
 
 ## 4. SOS
@@ -59,7 +61,9 @@ slots of 0.5 s for boats.
 - Boats in range repeat a call first; the others usually needn't. The random wait is now longer than
   a repeat, so "stay quiet after hearing two" works.
 - Positions wait 2.5 s when a new call is heard, at most once in 10 s.
-- Retries after 12, 30, 60, 120, 300 s are passed on as new calls, also from a boat without the time.
+- Retries after 12, 30, 60, 120, 300 s are passed on as new calls; from a boat without the time one in about 33 s.
+- Until the caller hears another boat pass its call on, it sends the same frame again every 4 s, after 20
+  times every 15 s, and a new call at least every 60 s (part 9).
 - Land answers at once, again after 4.5 s and once more in its next window.
 - A low battery makes the calls rarer (every 5 min). It no longer stops or cancels them.
 
@@ -79,7 +83,7 @@ All of them are in the previous firmware too.
 
 Simulated in Aether (branch `boatnode-fleet`, `docs/examples/boatnode-fleet`): this firmware's own
 code for each boat and the Pi's listener, over a modelled radio channel. Waves, antennas and real
-GPS receivers aren't in it, so a sea trial has to confirm all of it.
+GPS receivers aren't in it, so a sea trial has to confirm all of it. Part 9 has the runs with waves and antennas, for the third version.
 
 100 boats up to 25 km out, 20 minutes, 8 boats call SOS, 10 cross the edge of land's range. In range
 is within 11 km of land, one hop out 15 to 25 km. The same three layouts for all three.
@@ -141,7 +145,7 @@ and no delay the average age at 100 boats would still be 30 s: only more radio t
 devices up to 500 mW e.r.p. in a channel of up to 200 kHz, with adaptive power control, on air at
 most 2.5% of the time, or 10% for a network access point. In the runs the busiest boat was on air
 0.9% of the time with 100 boats and 1.5% with 50, and land 2.6%, with an SOS every 2 to 3 minutes. The firmware sends at a fixed
-14 dBm and has no adaptive power control, which that row asks for. We found no later change to the
+17 dBm and has no adaptive power control, which that row asks for. We found no later change to the
 rules; have the type approval confirm it.
 
 ## 8. What the second version changed
@@ -170,3 +174,131 @@ Looked at and left out, by replaying the recorded runs or by reasoning:
 - **Fewer repeats of land's SOS answer:** would have made some callers wait longer.
 - **Dropping a pending SOS repeat once the answer is heard:** saves airtime, but boats can't check the
   answer, so a forged one could silence a real call. Possible once land's frames are signed.
+
+## 9. What the third version changed: boats of any size and build
+
+Until here every simulated boat had the same radio, and reached another boat as far as it reached land
+(13.8 km). At sea neither holds. The earth is round and salt water swallows a low signal, so the height of
+both antennas decides:
+
+| Antennas | Reach at 14 dBm | at 17 dBm |
+|---|---|---|
+| 1 m to 1 m | 3.7 km | 4.3 km |
+| 1.5 m to 1.5 m | 5.4 km | 6.3 km |
+| 5 m to 5 m | 15 km | 17 km |
+| 1 m to land's at 15 m | 12.6 km | 14.4 km |
+| 1.5 m to land's at 15 m | 14.7 km | 16.8 km |
+| 5 m to land's at 15 m | 22.6 km | 25 km |
+
+(ITU-R P.526 over a smooth sea, no margin.) A boat 25 km out can be 6 or 7 steps from land. **So the 98
+to 100% in part 6 were too good for real boats.** Aether now has such a sea: antenna heights, masts and
+wheelhouses that shade the antenna on one side, rolling, waves, engine noise, GPS that comes and goes. The
+fleets are like Tamil Nadu's: 8% rowed or sailed plank boats, 68% fibreglass boats with an outboard engine,
+13% plank boats with an inboard engine, 8% wooden and 3% steel trawlers, one board in seven mounted badly.
+Which of these figures are published and which are estimates is in Aether's
+`docs/examples/boatnode-fleet/BOATS.md` (branch `boatnode-craft`).
+
+**What broke in the second version:**
+
+| Assumption | What it cost | Now |
+|---|---|---|
+| Nobody is more than 3 steps out | Boats farther out were carried by nobody | 8 steps |
+| 4 repeats are enough for an SOS and its answer | The answer ran out on the way back | 6, and 10 from the third call without an answer |
+| All boats as far out as you are are as good as you | A high antenna and a shaded one had the same step count, and only the shaded one was asked | Boats with the same step count carry for each other |
+| One clear frame shows how far out you are | One lucky wave, and a boat counted itself closer than it is | Two in 3 cycles |
+| Carriers all choose the same rows | The few boats that link far ones to land all left out the same ones | What few have carried first, then what land lacks, then each carrier in an order of its own |
+| Someone always hears an SOS | With the antenna behind the wheelhouse nobody did for up to 5 minutes | The same call again every 4 s until another boat is heard passing it on. Boats that have it don't repeat it twice |
+| 14 dBm is enough | It is for 13.8 km, not for an antenna 1 m up | 17 dBm |
+
+No message format changed. The listener now lets answers go as far as the call was allowed to come, and
+hands the backend no more than the 6 repeats it accepts. **The backend needs no change.** The first and the
+second version accept at most 6 repeats, so update every boat.
+
+**A fault it brought to light:** RadioLib leaves the RFM95's current limit at 60 mA, but 17 dBm takes about
+87 mA (SX1276 datasheet). The limit is now 120 mA.
+
+### Measured
+
+Aether, 100 boats up to 25 km out, 1 m waves, land's antenna 15 m up, 20 minutes, the 8 worst placed boats
+call SOS, 10 boats sail. Positions that reach land, of boats that have some way to it at that moment:
+
+| | Second version | Third version |
+|---|---|---|
+| Mixed boats, three fleets | 90 / 83 / 81% | 97 / 96 / 96% |
+| All boats alike (1.5 m, nothing in the way), same places | 90 / 90 / 90% | 98 / 98 / 99% |
+| Mixed, half the boards mounted badly | 81% | 96% |
+| 200 mixed boats | 91% | 97% |
+| 50 mixed boats up to 18 km out | 97% | 98% |
+| Mixed, random mesh ids | 81% | 93% |
+| Mixed, one boat in ten still without slots | 78% | 92% |
+| Slowest answer to an SOS, 100 boats | 24 s | 10 s |
+| Slowest answer, 200 boats | 50 s | 9 s |
+
+By kind, over many more fleets in a faster simulation that agrees with Aether within 1% (12 mixed fleets):
+
+| | Second version | Third version |
+|---|---|---|
+| Plank boat without engine | 74% | 93% |
+| Fibreglass boat | 84% | 97% |
+| Plank boat with inboard engine | 87% | 98% |
+| Wooden trawler | 93% | 98% |
+| Steel trawler | 89% | 96% |
+| Any of them, board mounted badly | 78% | 94% |
+| All | 84.7% | 96.7% |
+| All, 2 m waves | 81.7% | 95.6% |
+
+So the gap between the best and the worst kind of boat went from 19 points to 5.
+
+SOS from 384 of the worst placed boats: 9% waited longer than 15 s for the answer or got none (3 never, 2 of
+them never reached land); now 2%, and all are answered. With half the boards mounted badly, 192 calls: 15%
+and 6 never; now 3% and none.
+
+**What did it.** The second version with nothing changed but 17 dBm gets 93.7%; everything else without the
+extra power 89.8%; both 96.7%. At 20 dBm it would be 98.7%, but that takes 120 mA.
+
+On air: the busiest boat 1.0% of the time with 100 boats and 1.3% with 50, land 2.6%.
+
+Tried and left out: one named carrier per row (worse), step counts per neighbour (worse), more sends for the
+busiest carriers (more collisions, no gain), counting what a boat as far out has carried as done (worse).
+A shorter row with 10 to a frame would give about one point more, but needs a new message format.
+
+Five boards ran as the real ESP32 image, 300 s with two SOS calls: 77 packets sent and 230 received, against
+75 and 227 in the build the fleets use.
+
+### What to check on real boards
+
+- **The board's supply.** The radio now draws about 87 mA while it sends, for up to 0.5 s. The v1 board has
+  one AMS1117 for everything. Send at 17 dBm with a nearly empty battery and Bluetooth on, and see that the
+  ESP32 doesn't restart. If it does, `MESH_TX_DBM` 14 costs about 7 points.
+- **Battery life.** Three times the sending current, but a boat sends for about 1% of the time.
+- **Reach.** Two boards at 1 m and 1.5 m over open water. The formula agrees within 5 dB with measurements
+  from a kayak, but not one figure here comes from a BoatNode at sea.
+
+## 10. What no firmware can do
+
+The firmware needs no setting for the kind of boat. Where the board and its antenna sit still decides how far
+it is heard. In the simulation, for a fleet up to 25 km out:
+
+| | Boats' positions that reach land, of all sent |
+|---|---|
+| Every board mounted well | 97% |
+| One in seven mounted badly | 94% |
+| Half of them mounted badly | 78% |
+| Land's antenna 10 m up | 90% |
+| 15 m | 94% |
+| 25 m | 97% |
+| 40 m | 97% |
+
+"Badly" is half the height, in a box or the cabin. Each one also takes a link away from the boats behind it.
+
+1. **Land's antenna first:** one mast, 25 m above the water, does more than anything on a boat.
+2. **Height on the boat:** the top of a pole, the wheelhouse roof or the mast. 2 m reaches another boat twice
+   as far as 1 m. On a small boat a 1 m pole at the stern does that.
+3. **Upright, and clear of metal, mast and crew.** Not lying in a locker.
+4. **Never inside a steel wheelhouse or below deck.** The antenna goes outside and up, on a short cable.
+   Steel stops radio and GPS alike.
+5. **GPS with a clear sky,** away from the engine, its electronics and other antennas. Without GPS there is
+   no position to send, and an SOS tells land who calls but not where.
+6. **Spacing of the fleet:** a boat with nobody within reach and land over the horizon is alone. About one
+   position in ten in these fleets came from such a boat at that moment. Their SOS goes on calling until
+   someone comes within reach. Only another kind of radio (satellite) would change that.

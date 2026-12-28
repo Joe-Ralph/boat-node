@@ -71,7 +71,8 @@ LOW_BATT_PC = 5                      # a carried boat with a low battery: under 
 HAVE_BITS = 232
 HAVE_LEN = HDR_LEN + HAVE_BITS // 8 + 2
 PACK_LEN_0 = HDR_LEN + LOC_LEN - 1 + 2
-TTL_MAX = 6
+TTL_USUAL = 6                        # older boats and the backend take no more
+TTL_MAX = 10
 MAX_FRAME = 128
 GATEWAY_MIN = 0xFFF0
 
@@ -274,6 +275,14 @@ def encode_have(src: int, seq: int, ts: int, boats: set[int], flags: int = 0) ->
         bits[b % HAVE_BITS // 8] |= 1 << (b % HAVE_BITS % 8)
     body = _HDR.pack(MAGIC, VER, HAVE, flags, src, seq & 0xFFFF, ts & 0xFFFFFFFF, 0, 1) + bytes(bits)
     return body + struct.pack("<H", crc16_ccitt(body))
+
+
+def with_ttl(frame: bytes, ttl: int) -> bytes:
+    """The same frame, allowed that many repeats. The signature doesn't cover the count."""
+    b = bytearray(frame)
+    b[12], b[13] = min(b[12], ttl), ttl
+    b[-2:] = struct.pack("<H", crc16_ccitt(bytes(b[:-2])))
+    return bytes(b)
 
 
 def as_relay(f: Frame) -> list[bytes]:

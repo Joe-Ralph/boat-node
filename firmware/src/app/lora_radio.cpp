@@ -26,6 +26,7 @@ bool LoraRadio::begin() {
     return false;
   }
   radio.setCRC(true);
+  radio.setCurrentLimit(120);          // RadioLib leaves it at 60 mA, and 17 dBm takes about 87
   radio.setDio0Action(on_dio0, RISING);
   rearm();
   return true;

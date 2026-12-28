@@ -4,6 +4,7 @@
 namespace {
 constexpr uint32_t ANSWER_AGAIN_MS = 4500;   // a call's repeats last about 4 s and can drown the first answer
 constexpr uint32_t SOS_REACK_MS = 8000;
+constexpr uint32_t SOS_SAME_CALL_MS = 30000;   // the very same frame: the caller only makes sure that someone hears it
 constexpr uint32_t BOAT_KEPT_MS = 10u * 60u * 1000u;
 constexpr uint32_t KNOWS_FLEET_MS = 5u * 60u * 1000u;   // every boat has sent by then
 }  // namespace
@@ -75,13 +76,14 @@ void GatewayNode::answer_sos(const Frame& f, const uint8_t* buf, size_t len, uin
 
   SosSeen* s = nullptr;
   for (auto& e : sos_) if (e.used && e.src == f.hdr.src && e.seq == f.hdr.seq) s = &e;
-  if (s && now_ms - s->last_ack_ms < SOS_REACK_MS) return;
-  if (!s) { s = &sos_[sos_head_]; sos_head_ = (sos_head_ + 1) % 8; *s = {f.hdr.src, f.hdr.seq, 0, true}; }
+  if (s && now_ms - s->last_ack_ms < (s->ts == f.hdr.ts && f.hdr.ts ? SOS_SAME_CALL_MS : SOS_REACK_MS)) return;
+  if (!s) { s = &sos_[sos_head_]; sos_head_ = (sos_head_ + 1) % 8; *s = {f.hdr.src, f.hdr.seq, 0, true, 0}; }
   s->last_ack_ms = now_ms;
+  s->ts = f.hdr.ts;
 
   Header h;
   h.type = PKT_ACK; h.src = src_; h.seq = ++ack_seq_; h.ts = unix_now(now_ms);
-  h.ttl = MESH_TTL_DEFAULT;
+  h.ttl = f.hdr.ttl > MESH_TTL_DEFAULT ? f.hdr.ttl : MESH_TTL_DEFAULT;     // as far as the call was allowed to come
   uint8_t out[MAX_FRAME_LEN];
   const size_t n = encode_ack(key, h, f.hdr.src, f.hdr.seq, SOS_RECEIVED, out);
   txq_.push(PRIO_SOS, out, n);

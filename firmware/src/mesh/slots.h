@@ -80,6 +80,9 @@ public:
     return slot < MAX && (e_[slot].at_s == 0 || now_ms / 1000 + 1 - e_[slot].at_s > cycle_ms(code) / 1000 * 5 / 2);
   }
 
+  // No boat was ever heard in it.
+  bool never(uint16_t slot) const { return slot < MAX && e_[slot].at_s == 0; }
+
   uint16_t count_free(uint32_t now_ms, uint8_t code) const {
     uint16_t n = 0;
     for (uint16_t s = 0; s < cycle_slots(code); ++s) n += free(s, now_ms, code);

@@ -18,6 +18,7 @@ from dataclasses import dataclass
 from . import protocol as p
 
 SOS_REFORWARD_S = 8.0
+SOS_SAME_CALL_S = 30.0               # the very same frame: the caller only makes sure that someone hears it
 KNOWS_FLEET_S = 300.0                # after a start: every boat has sent by then
 BOAT_KEPT_S = 600.0
 DEDUP_CAP = 256
@@ -44,7 +45,8 @@ class GatewayLogic:
         self._first_at: float | None = None
         self._boats: dict[int, _Boat] = {}
         self._seen: "OrderedDict[tuple[int, int, int], None]" = OrderedDict()
-        self._sos_forwarded: dict[tuple[int, int], float] = {}
+        self._sos_forwarded: dict[tuple[int, int], tuple[float, int]] = {}
+        self.sos_ttl: dict[int, int] = {}         # how many repeats each caller's last SOS was allowed
         self.stats = {"rx": 0, "rx_bad": 0, "rx_dup": 0, "beacons": 0}
 
     # ------------------------------------------------------------------ receive
@@ -77,9 +79,10 @@ class GatewayLogic:
                 self._note(e.src, e.seq, False, now)
             return f, first
         if f.type == p.SOS:
+            self.sos_ttl[f.src] = f.ttl
             last = self._sos_forwarded.get((f.src, f.seq))
-            if last is None or now - last >= SOS_REFORWARD_S:
-                self._sos_forwarded[(f.src, f.seq)] = now
+            if last is None or now - last[0] >= (SOS_SAME_CALL_S if last[1] == f.ts != 0 else SOS_REFORWARD_S):
+                self._sos_forwarded[(f.src, f.seq)] = (now, f.ts)
                 if len(self._sos_forwarded) > 64:
                     self._sos_forwarded.pop(next(iter(self._sos_forwarded)))
                 return f, True

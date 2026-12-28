@@ -15,7 +15,7 @@ constexpr uint8_t  MESH_SF                = 9;
 constexpr float    MESH_BW_KHZ            = 125.0f;
 constexpr uint8_t  MESH_CR                = 5;        // 4/5
 constexpr uint8_t  MESH_SYNC_WORD         = 0x12;     // private (LoRaWAN public = 0x34)
-constexpr int8_t   MESH_TX_DBM            = 14;
+constexpr int8_t   MESH_TX_DBM            = 17;       // takes about 87 mA from the supply while sending; 14 takes about 30
 constexpr uint16_t MESH_PREAMBLE          = 8;
 
 // ---------------------------------------------------------------------------
@@ -54,18 +54,17 @@ inline bool is_gateway_addr(uint16_t a) { return a >= ADDR_GATEWAY_MIN && a != A
 // ---------------------------------------------------------------------------
 // Mesh protocol
 // ---------------------------------------------------------------------------
-constexpr uint8_t  MESH_TTL_DEFAULT       = 4;
-constexpr uint8_t  MESH_TTL_MAX           = 6;
+constexpr uint8_t  MESH_TTL_DEFAULT       = 6;      // boats with low antennas need this many repeats to land; older boats take no more
+constexpr uint8_t  MESH_TTL_MAX           = 10;     // for an SOS that stays without an answer
 constexpr uint8_t  K_SUPPRESS             = 2;      // stay quiet after hearing 2 repeats
 constexpr uint16_t JITTER_POS_MIN_MS      = 200;
 constexpr uint16_t JITTER_POS_MAX_MS      = 800;
 constexpr uint16_t JITTER_SOS_MIN_MS      = 50;
 constexpr uint16_t JITTER_SOS_MAX_MS      = 950;    // long enough to hear others' repeats (267 ms each) and stay quiet
-constexpr uint16_t JITTER_SOS_STEP_MS     = 700;    // per step from land: boats in range repeat first, the others mostly needn't
+constexpr uint16_t JITTER_SOS_STEP_MS     = 400;    // per step from land: boats in range repeat first, the others mostly needn't
 constexpr uint16_t JITTER_ACK_MIN_MS      = 50;
-constexpr uint16_t JITTER_ACK_MAX_MS      = 3000;
-constexpr uint16_t JITTER_ACK_NEAR_MAX_MS = 2000;   // for boats that heard the caller itself
-constexpr uint8_t  K_SUPPRESS_NEAR        = 4;      // and they keep at it a little longer
+constexpr uint16_t JITTER_ACK_MAX_MS      = 2000;
+constexpr uint8_t  K_SUPPRESS_NEAR        = 4;      // boats that heard the caller itself keep at it a little longer
 constexpr uint8_t  MAX_INFLIGHT_FWD       = 8;
 constexpr uint8_t  DEDUP_CACHE_SIZE       = 64;
 constexpr uint8_t  NEARBY_CACHE_SIZE      = 96;     // neighbours a boat can carry for
@@ -92,9 +91,21 @@ constexpr float    BEACON_SNR_STRONG_DB   = -6.5f;  // below this land may miss 
 constexpr uint32_t RELAY_RECEIPT_WINDOW_MS = 5u * 60u * 1000u;
 
 constexpr uint32_t RELAY_ENTRY_MAX_AGE_MS = 15u * 60u * 1000u;
+// How many boats one after another may carry a location: with antennas a metre or
+// two above the water, boats reach each other over 4 to 6 km, not as far as land does.
+constexpr uint8_t  MAX_STEPS              = 8;      // PACK has room to say up to 14
+constexpr uint8_t  RANK_NO_WAY            = MAX_STEPS + 3;
 constexpr uint8_t  RELAY_SPARE_AT         = 3;      // neighbours still waiting that are worth another frame
 constexpr uint16_t RELAY_SPARE_SLOTS      = 40;     // when at least this many slots are free
 constexpr uint8_t  RELAY_MAX_COPIES       = 2;      // times one location is carried, by us or a boat we overhear
+
+// No boat passed our SOS on: send the same frame again this soon, so many times, then this often. The boat turns, a
+// wave passes, and someone hears it. Boats that have it already don't repeat it a second time.
+constexpr uint32_t SOS_UNHEARD_MS         = 4000;
+constexpr uint8_t  SOS_UNHEARD_FAST       = 20;
+constexpr uint32_t SOS_UNHEARD_SLOW_MS    = 15000;
+constexpr uint32_t SOS_UNHEARD_NEW_MS     = 60000;  // and a new call, which all boats repeat, at least this often
+constexpr uint8_t  SOS_WIDE_FROM          = 3;      // calls without an answer before one may be repeated MESH_TTL_MAX times
 
 constexpr uint8_t  LBT_MAX_TRIES          = 5;      // listen-before-talk, SOS and control frames
 constexpr uint8_t  LBT_MAX_TRIES_REPEAT   = 12;     // others' SOS: rather late than on top of another repeat

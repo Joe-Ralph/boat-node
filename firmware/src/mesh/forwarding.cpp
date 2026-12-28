@@ -18,6 +18,6 @@ FwdState ForwardSlot::tick(uint32_t now_ms) {
   if (state != FwdState::PENDING) return state;
   if (next_hops > ttl)              { state = FwdState::DROP_TTL;  return state; }
   if (heard_count >= limit)    { state = FwdState::SUPPRESSED; return state; }
-  if (now_ms >= tx_at_ms)           { state = FwdState::DONE;       return state; }
+  if ((int32_t)(now_ms - tx_at_ms) >= 0)         { state = FwdState::DONE;       return state; }
   return FwdState::PENDING;
 }

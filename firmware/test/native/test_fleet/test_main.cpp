@@ -252,8 +252,8 @@ void test_location_goes_out_after_four_given_up() {
   TEST_ASSERT_TRUE(sent >= 1);
 }
 
-// What a boat with no idea of the time calls has to be repeated each time, though the frames are the same.
-void test_repeats_every_call_of_a_boat_without_time() {
+// The later calls of a boat with no idea of the time have to be repeated too, though the frames are the same.
+void test_repeats_later_calls_of_a_boat_without_time() {
   BoatNode b;
   BoatConfig c; c.src = 7;
   b.begin(c, 0);
@@ -262,8 +262,8 @@ void test_repeats_every_call_of_a_boat_without_time() {
   Location l; l.lat1e7 = 95000000; l.lon1e7 = 792000000;
   const size_t n = encode_sos(c.key, h, l, 0, 0, sos);
   int repeats = 0;
-  for (uint32_t t = 0; t < 50000; t += 10) {
-    if (t == 1000 || t == 13000 || t == 43000) b.on_rx(sos, n, 5.0f, t);
+  for (uint32_t t = 0; t < 110000; t += 10) {
+    if (t == 1000 || t == 43000 || t == 103000) b.on_rx(sos, n, 5.0f, t);
     b.tick(t);
     if (b.peek_tx(buf, t)) { repeats += buf[2] == PKT_SOS; b.tx_done(); }
   }
@@ -436,6 +436,82 @@ void test_position_from_two_steps_out_reaches_land() {
 }
 
 // Boats without GPS time and with land's old beacon (no cycle in its flags) still send, at random.
+// Six low boats in a row, each only in reach of the next: the last one's position and SOS still get to land.
+void test_position_and_sos_from_six_steps_out() {
+  Sim s;
+  s.setup(6);
+  s.gps_boats = 6;
+  s.both(0, GW, true);
+  for (int i = 0; i + 1 < 6; ++i) s.both(i, i + 1, true);
+  s.run_s(12 * 60);
+  TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(5)));
+  s.boats[5].trigger_sos(0, 0, s.t);
+  s.run_s(30);
+  TEST_ASSERT_TRUE(s.land_sos >= 1);
+  TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[5].sos_phase());
+}
+
+// Eight steps out is more than the first calls may be repeated; the later ones may.
+void test_sos_from_eight_steps_out() {
+  Sim s;
+  s.setup(8);
+  s.gps_boats = 8;
+  s.both(0, GW, true);
+  for (int i = 0; i + 1 < 8; ++i) s.both(i, i + 1, true);
+  s.run_s(120);
+  s.boats[7].trigger_sos(0, 0, s.t);
+  s.run_s(150);
+  TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[7].sos_phase());
+}
+
+// A caller that everyone hears but that hears nobody: the fleet repeats its new calls, not every send.
+static void deaf_caller(bool knows_time) {
+  Sim s;
+  s.setup(6);
+  s.gps_boats = knows_time ? 6 : 5;
+  s.both(0, GW, true);
+  for (int i = 0; i < 5; ++i) for (int k = 0; k < i; ++k) s.both(i, k, true);
+  for (int i = 0; i < 5; ++i) s.link[5][i] = true;
+  s.run_s(120);
+  uint32_t before = 0, after = 0;
+  for (int i = 0; i < 5; ++i) before += s.boats[i].stats().tx_repeat;
+  s.boats[5].trigger_sos(0, 0, s.t);
+  s.run_s(80);
+  for (int i = 0; i < 5; ++i) after += s.boats[i].stats().tx_repeat;
+  TEST_ASSERT_TRUE(s.boats[5].stats().tx_sos >= 15);
+  TEST_ASSERT_TRUE(after - before < 60);
+}
+void test_a_deaf_caller_does_not_fill_the_channel() { deaf_caller(true); }
+void test_nor_does_one_without_the_time() { deaf_caller(false); }
+
+// Boats 1 and 2 are both one step out. 1 can no longer get through to the boat in range, 2 can: 2 carries for 1.
+void test_a_boat_as_far_out_carries_when_the_way_in_is_one_way() {
+  Sim s;
+  s.setup(3);
+  s.gps_boats = 3;
+  s.both(0, GW, true);
+  s.link[0][1] = true;                        // 1 hears 0, but 0 doesn't hear 1: say, a noisy engine beside 0's radio
+  s.both(0, 2, true);
+  s.both(1, 2, true);
+  s.run_s(8 * 60);
+  TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(1)));
+}
+
+// Nobody hears the caller until its boat has turned: it doesn't wait minutes before it calls again.
+void test_sos_from_a_boat_nobody_hears_at_first() {
+  Sim s;
+  s.setup(2);
+  s.both(0, GW, true);
+  s.run_s(200);
+  s.boats[1].trigger_sos(0, 0, s.t);
+  s.run_s(70);
+  TEST_ASSERT_EQUAL(0, s.land_sos);
+  s.both(0, 1, true);
+  s.run_s(12);
+  TEST_ASSERT_TRUE(s.land_sos >= 1);
+  TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[1].sos_phase());
+}
+
 void test_without_a_clock_boats_send_at_random() {
   Sim& s = *sim;
   s.setup(2);
@@ -476,7 +552,7 @@ int main(int, char**) {
   RUN_TEST(test_boat_off_journey_relays_but_keeps_position_private);
   RUN_TEST(test_docked_boat_is_nearly_silent);
   RUN_TEST(test_location_goes_out_after_four_given_up);
-  RUN_TEST(test_repeats_every_call_of_a_boat_without_time);
+  RUN_TEST(test_repeats_later_calls_of_a_boat_without_time);
   RUN_TEST(test_endless_calls_do_not_silence_locations);
   RUN_TEST(test_clock_set_back);
   RUN_TEST(test_numbers_keep_to_the_time);
@@ -486,6 +562,12 @@ int main(int, char**) {
   RUN_TEST(test_slots_never_overlap);
   RUN_TEST(test_two_boats_on_one_slot_part);
   RUN_TEST(test_position_from_two_steps_out_reaches_land);
+  RUN_TEST(test_position_and_sos_from_six_steps_out);
+  RUN_TEST(test_sos_from_eight_steps_out);
+  RUN_TEST(test_a_deaf_caller_does_not_fill_the_channel);
+  RUN_TEST(test_nor_does_one_without_the_time);
+  RUN_TEST(test_a_boat_as_far_out_carries_when_the_way_in_is_one_way);
+  RUN_TEST(test_sos_from_a_boat_nobody_hears_at_first);
   RUN_TEST(test_without_a_clock_boats_send_at_random);
   RUN_TEST(test_restart_does_not_repeat_sequence_numbers);
   return UNITY_END();

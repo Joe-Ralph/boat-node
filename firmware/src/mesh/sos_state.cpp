@@ -1,4 +1,5 @@
 #include "mesh/sos_state.h"
+#include "mesh/constants.h"
 
 namespace {
 constexpr uint32_t RETRY_MS[]  = { 0, 12000, 30000, 60000, 120000, 300000 };
@@ -12,6 +13,9 @@ void SosState::trigger(uint32_t now_ms, uint8_t reason, uint16_t user_id) {
   ++seq_;
   retry_idx_     = 0;
   first_tx_done_ = false;
+  passed_on_     = false;
+  sent_          = 0;
+  calls_         = 0;
   last_tx_ms_    = now_ms;
   reason_        = reason;
   user_id_       = user_id;
@@ -19,16 +23,31 @@ void SosState::trigger(uint32_t now_ms, uint8_t reason, uint16_t user_id) {
 }
 
 void SosState::note_tx(uint32_t now_ms) {
+  if (new_call(now_ms)) {
+    call_ms_ = now_ms;
+    passed_on_ = false;
+    if (calls_ < 255) ++calls_;
+    if (retry_idx_ < RETRY_TAIL) ++retry_idx_;
+  }
   last_tx_ms_    = now_ms;
   first_tx_done_ = true;
-  if (retry_idx_ < RETRY_TAIL) ++retry_idx_;
+  if (sent_ < 255) ++sent_;
+}
+
+bool SosState::new_call(uint32_t now_ms) const {
+  if (!first_tx_done_) return true;
+  uint32_t delay = RETRY_MS[low_batt_ && retry_idx_ > 2 ? RETRY_TAIL : retry_idx_];
+  if (!passed_on_ && !low_batt_ && delay > SOS_UNHEARD_NEW_MS) delay = SOS_UNHEARD_NEW_MS;
+  return now_ms - call_ms_ >= delay;                 // also right when millis() wraps
 }
 
 uint32_t SosState::next_retry_ms_from_now(uint32_t now_ms) const {
   if (phase_ != SosPhase::ACTIVE) return 0xFFFFFFFFu;
   if (!first_tx_done_) return 0;
-  const uint32_t delay = RETRY_MS[low_batt_ && retry_idx_ > 2 ? RETRY_TAIL : retry_idx_];
-  const uint32_t since = now_ms - last_tx_ms_;       // also right when millis() wraps
+  if (new_call(now_ms)) return 0;
+  if (passed_on_) return RETRY_MS[low_batt_ && retry_idx_ > 2 ? RETRY_TAIL : retry_idx_] - (now_ms - call_ms_);
+  const uint32_t delay = sent_ < SOS_UNHEARD_FAST ? SOS_UNHEARD_MS : SOS_UNHEARD_SLOW_MS;
+  const uint32_t since = now_ms - last_tx_ms_;
   return since >= delay ? 0 : delay - since;
 }
 

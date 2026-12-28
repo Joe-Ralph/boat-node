@@ -15,19 +15,38 @@ void test_newer_seq_replaces_older_ignored() {
   TEST_ASSERT_EQUAL_INT32(3, e[0].lat1e7);
 }
 
-void test_pick_newest_first_and_caps() {
+void test_everyone_once_before_anyone_twice() {
   RelayTable t;
-  for (uint16_t s = 1; s <= 8; ++s) t.upsert(s, 1, at(s), 1000 * (9 - s));   // src 8 heard first
+  for (uint16_t s = 1; s <= 8; ++s) t.upsert(s, 1, at(s), 1000 * s);
   RelayEntry e[6];
+  uint8_t times[9] = {};
   TEST_ASSERT_EQUAL(6, t.pick(20000, e, 6));
   t.sent();
-  TEST_ASSERT_EQUAL(1, e[0].src);
-  TEST_ASSERT_EQUAL(6, e[5].src);
+  for (const auto& x : e) times[x.src]++;
+  TEST_ASSERT_EQUAL(2, t.pending(20000));
   TEST_ASSERT_EQUAL(6, t.pick(20000, e, 6));    // the remaining two, then second copies
   t.sent();
-  TEST_ASSERT_EQUAL(7, e[0].src);
-  TEST_ASSERT_EQUAL(8, e[1].src);
-  TEST_ASSERT_EQUAL(1, e[2].src);
+  TEST_ASSERT_EQUAL(0, times[e[0].src]);
+  TEST_ASSERT_EQUAL(0, times[e[1].src]);
+  TEST_ASSERT_EQUAL(1, times[e[2].src]);
+}
+
+// More wait than fit: two carriers that can't hear each other don't pick the same ones, nor does one of them
+// always leave the same boats behind.
+void test_carriers_share_out_what_does_not_fit() {
+  RelayTable a, b;
+  a.begin(40); b.begin(41);
+  uint8_t by_a[21] = {}, both = 0;
+  for (uint16_t seq = 1; seq <= 12; ++seq) {
+    for (uint16_t s = 1; s <= 20; ++s) { a.upsert(s, seq, at(s), seq * 60000u); b.upsert(s, seq, at(s), seq * 60000u); }
+    RelayEntry x[7], y[7];
+    TEST_ASSERT_EQUAL(7, a.pick(seq * 60000u + 1000, x, 7));
+    TEST_ASSERT_EQUAL(7, b.pick(seq * 60000u + 1000, y, 7));
+    a.sent(); b.sent();
+    for (const auto& p : x) { by_a[p.src]++; for (const auto& q : y) both += p.src == q.src; }
+  }
+  for (uint16_t s = 1; s <= 20; ++s) TEST_ASSERT_TRUE(by_a[s] >= 1);
+  TEST_ASSERT_TRUE(both < 12 * 7 / 2);          // by chance it is a third
 }
 
 void test_age_in_four_second_units() {
@@ -44,7 +63,7 @@ void test_gateway_ack_and_newer_overheard_end_rows() {
   t.upsert(5, 3, at(1), 0);
   t.upsert(6, 3, at(1), 0);
   t.on_gateway_ack(5, 3);
-  t.on_overheard(6, 4, 1500, 0);              // someone carried something newer
+  t.on_overheard(6, 4);              // someone carried something newer
   TEST_ASSERT_EQUAL(0, t.size());
   t.upsert(5, 3, at(1), 1000);       // the same one by another way: not news
   TEST_ASSERT_EQUAL(0, t.size());
@@ -57,13 +76,13 @@ void test_overheard_once_leaves_a_second_copy_for_last() {
   RelayEntry e[6];
   t.upsert(5, 3, at(1), 0);
   t.upsert(6, 3, at(1), 1000);
-  t.on_overheard(5, 3, 1500, 0);
+  t.on_overheard(5, 3);
   TEST_ASSERT_EQUAL(1, t.pending(2000));
   TEST_ASSERT_EQUAL(2, t.pick(2000, e, 6));
   t.sent();
   TEST_ASSERT_EQUAL(6, e[0].src);
   TEST_ASSERT_EQUAL(5, e[1].src);
-  t.on_overheard(6, 3, 1500, 0);
+  t.on_overheard(6, 3);
   TEST_ASSERT_EQUAL(0, t.size());    // both carried twice now
 }
 
@@ -76,20 +95,15 @@ void test_age_counts_from_when_it_was_made() {
   TEST_ASSERT_EQUAL(15, e[0].age_4s);
 }
 
-// Boat 5's last two locations got through, boat 6's didn't: 6 first, though 5's is newer.
-void test_boat_land_has_waited_for_goes_first() {
+// What land said it lacks goes before what may still get there another way.
+void test_what_land_lacks_goes_first() {
   RelayTable t;
-  RelayEntry e[2];
-  t.upsert(5, 1, at(1), 0);
-  t.upsert(6, 1, at(1), 0);
-  t.pick(1000, e, 2);
-  t.sent();
-  t.upsert(5, 2, at(1), 60000);
-  t.on_overheard(5, 2, 61000, 0);
-  t.upsert(5, 3, at(1), 121000);
-  t.upsert(6, 3, at(1), 120000);
-  TEST_ASSERT_EQUAL(1, t.pick(122000, e, 1));
-  t.sent();
+  RelayEntry e[1];
+  t.upsert(6, 100, at(1), 0);
+  const uint8_t bits[HAVE_BYTES] = {};
+  t.on_have(100, 1, bits);
+  for (uint16_t s = 10; s < 30; ++s) t.upsert(s, 101, at(1), 30000);
+  TEST_ASSERT_EQUAL(1, t.pick(32000, e, 1));
   TEST_ASSERT_EQUAL(6, e[0].src);
 }
 
@@ -104,7 +118,7 @@ void test_land_says_what_it_has() {
   t.upsert(9, 99, at(1), 500);
   t.pick(4000, e, 6);
   t.sent();
-  t.on_overheard(6, 100, 5000, 4000);                     // 6 was carried twice and still didn't arrive
+  t.on_overheard(6, 100);                     // 6 was carried twice and still didn't arrive
   uint8_t bits[HAVE_BYTES] = {};
   bits[0] = 1 << 5;
   bits[1] = 1 << 1;
@@ -131,7 +145,7 @@ void test_second_location_of_a_cycle_is_not_taken_for_the_first() {
 void test_overheard_older_keeps_ours() {
   RelayTable t;
   t.upsert(5, 7, at(1), 0);
-  t.on_overheard(5, 6, 1500, 0);
+  t.on_overheard(5, 6);
   TEST_ASSERT_EQUAL(1, t.size());
 }
 
@@ -189,19 +203,21 @@ void test_full_table_evicts_oldest() {
   RelayEntry e[NEARBY_CACHE_SIZE];
   TEST_ASSERT_EQUAL(NEARBY_CACHE_SIZE, t.pick(2000, e, NEARBY_CACHE_SIZE));
   t.sent();
-  TEST_ASSERT_EQUAL(999, e[0].src);
-  TEST_ASSERT_EQUAL(2, e[NEARBY_CACHE_SIZE - 1].src);   // src 1 (oldest) was evicted
+  bool newest = false;
+  for (const auto& x : e) { newest |= x.src == 999; TEST_ASSERT_TRUE(x.src != 1); }     // src 1 (oldest) was evicted
+  TEST_ASSERT_TRUE(newest);
 }
 
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_newer_seq_replaces_older_ignored);
-  RUN_TEST(test_pick_newest_first_and_caps);
+  RUN_TEST(test_everyone_once_before_anyone_twice);
+  RUN_TEST(test_carriers_share_out_what_does_not_fit);
   RUN_TEST(test_age_in_four_second_units);
   RUN_TEST(test_gateway_ack_and_newer_overheard_end_rows);
   RUN_TEST(test_overheard_once_leaves_a_second_copy_for_last);
   RUN_TEST(test_age_counts_from_when_it_was_made);
-  RUN_TEST(test_boat_land_has_waited_for_goes_first);
+  RUN_TEST(test_what_land_lacks_goes_first);
   RUN_TEST(test_land_says_what_it_has);
   RUN_TEST(test_overheard_older_keeps_ours);
   RUN_TEST(test_second_location_of_a_cycle_is_not_taken_for_the_first);

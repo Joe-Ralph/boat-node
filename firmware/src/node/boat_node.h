@@ -116,14 +116,16 @@ private:
   bool     hush_ = false;              // now
   bool     hushed_ = false;            // ever, so hush_from_ms_ counts
   uint8_t  long_wait_ = 0;             // frames since neighbours that need the long form had one
-  uint32_t hop_heard_ms_[3] = {};      // when a boat 0, 1, 2 steps from land was last heard well
-  bool     hop_heard_[3] = {};
+  uint32_t hop_heard_ms_[MAX_STEPS] = {};    // when a boat 0, 1, 2 .. steps from land was last heard well,
+  uint32_t hop_before_ms_[MAX_STEPS] = {};  // and the time before that
+  uint8_t  hop_heard_[MAX_STEPS] = {};
   bool     seq_seeded_ = false;
   uint16_t near_callers_[4] = {};      // boats whose SOS we heard from themselves, newest last
   bool     have_time_ = false;
   uint32_t unix_at_ms_ = 0;
   uint32_t unix_base_ = 0;
   bool     time_from_gps_ = false;
+  uint8_t  sos_frame_[SOS_LEN] = {};   // our last new call
   SosPhase last_sos_phase_ = SosPhase::IDLE;
   uint32_t rng_ = 1;
 

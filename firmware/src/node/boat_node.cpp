@@ -6,6 +6,7 @@ void BoatNode::begin(const BoatConfig& cfg, uint32_t now_ms) {
   sos_.seed_from_nvs(cfg.last_sos_seq);
   rng_ = 0x9E3779B9u ^ ((uint32_t)cfg.src << 16) ^ now_ms ^ cfg.key[0] ^ (cfg.key[1] << 8);
   if (rng_ == 0) rng_ = 1;
+  relays_.begin(cfg.src);
   slot_ = cfg.src % cycle_slots(cycle_);
   slot_since_ms_ = now_ms;
   // GPS gives the time within a minute as a rule. Without it: at random, spread out so boats powered together don't collide.
@@ -65,7 +66,12 @@ void BoatNode::cancel_sos(uint32_t now_ms) {
 void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_ms) {
   Frame f;
   if (decode(buf, len, &f) != DecOk) { stats_.rx_bad++; return; }
-  if (f.hdr.src == cfg_.src) return;                  // our own frame repeated back
+  if (f.hdr.src == cfg_.src) {                        // our own frame repeated back
+    // Ours to the last byte but the hop count, signature included: someone passed our call on.
+    if (f.hdr.type == PKT_SOS && f.hdr.hops > 0 && memcmp(buf, sos_frame_, OFF_HOPS) == 0 &&
+        memcmp(buf + HDR_LEN, sos_frame_ + HDR_LEN, SOS_LEN - HDR_LEN - 2) == 0) sos_.heard_repeat();
+    return;
+  }
   // Land speaks for itself, from an address no boat can have.
   if ((f.hdr.type == PKT_BEACON || f.hdr.type == PKT_HAVE) && (!is_gateway_addr(f.hdr.src) || f.hdr.hops != 0)) { stats_.rx_bad++; return; }
   stats_.rx_ok++;
@@ -98,8 +104,9 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
 // Steps to land: 0 in range, 1 next to a boat that is, and so on. 0xFF: no way known.
 uint8_t BoatNode::gw_hops(uint32_t now_ms) const {
   if (link_.in_range(now_ms)) return 0;
-  for (uint8_t h = 0; h < 3; ++h)
-    if (hop_heard_[h] && now_ms - hop_heard_ms_[h] <= 3 * cycle_ms(cycle_)) return h + 1;
+  // Heard twice in three cycles: one lucky frame from a tall boat far off, on top of a wave, is no way to land.
+  for (uint8_t h = 0; h < MAX_STEPS; ++h)
+    if (hop_heard_[h] >= 2 && now_ms - hop_before_ms_[h] <= 3 * cycle_ms(cycle_)) return h + 1;
   return 0xFF;
 }
 
@@ -108,20 +115,23 @@ uint8_t BoatNode::gw_hops(uint32_t now_ms) const {
 uint8_t BoatNode::rank(uint32_t now_ms) const {
   if (link_.in_range(now_ms)) return link_.strong(now_ms) ? 0 : 1;
   const uint8_t h = gw_hops(now_ms);
-  return h == 0xFF ? 10 : 1 + h;
+  return h == 0xFF ? RANK_NO_WAY : 1 + h;
 }
 
 namespace {
 uint8_t rank_of(const Frame& f) {
   if (f.hdr.flags & FLAG_IN_RANGE) return f.hdr.flags & FLAG_RELAY_REQ ? 1 : 0;
-  return f.loc.gw_hops >= 1 && f.loc.gw_hops <= 3 ? 1 + f.loc.gw_hops : 9;
+  return f.loc.gw_hops >= 1 && f.loc.gw_hops <= MAX_STEPS ? 1 + f.loc.gw_hops : RANK_NO_WAY - 1;
 }
 }  // namespace
 
 void BoatNode::note_boat(const Frame& f, size_t len, float snr_db, uint32_t now_ms) {
   const uint8_t their_rank = rank_of(f);
   const uint8_t hops = f.hdr.flags & FLAG_IN_RANGE ? 0 : f.loc.gw_hops;
-  if (hops < 3 && snr_db >= BEACON_SNR_MIN_DB) { hop_heard_ms_[hops] = now_ms; hop_heard_[hops] = true; }
+  if (hops < MAX_STEPS && snr_db >= BEACON_SNR_MIN_DB) {
+    hop_before_ms_[hops] = hop_heard_ms_[hops]; hop_heard_ms_[hops] = now_ms;
+    if (hop_heard_[hops] < 2) ++hop_heard_[hops];
+  }
 
   // The cycle length travels outwards from land.
   const uint8_t code = cycle_code_of(f.hdr.flags);
@@ -185,16 +195,18 @@ void BoatNode::keep(const Frame& f, uint32_t now_ms) {
   if (!(f.hdr.flags & FLAG_JOURNEY) || (f.loc.lat1e7 == 0 && f.loc.lon1e7 == 0)) return;     // nothing to tell land, or no fix yet
   const uint8_t mine = rank(now_ms), theirs = rank_of(f);
   if ((f.hdr.flags & FLAG_RELAY_REQ) && mine < theirs) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms, 0, theirs == 1);
-  // Two boats one step out: land gets about a third of what the edge of its
-  // range sends, and our frame has room, while those of the boats in range are full.
-  else if ((f.hdr.flags & FLAG_RELAY_REQ) && mine == 2 && theirs == 2 && link_.heard_land(now_ms)) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms);
+  // As many steps out as we are: boats differ in how high their antennas are and what stands beside them, so of
+  // two with the same count one often gets through where the other doesn't. And the frames out there have room.
+  else if ((f.hdr.flags & FLAG_RELAY_REQ) && mine >= 2 && mine == theirs) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms);
   else if (mine <= 1 && theirs <= 1) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms, 0, RELAY_MAX_COPIES);
 }
 
 void BoatNode::handle_relay(const Frame& f, uint32_t now_ms) {
   if (dedup_.seen_then_insert(f.hdr.src, f.hdr.seq, f.hdr.type)) { stats_.rx_dup++; return; }
-  // A carrier that asks to be carried itself isn't sure to reach land: take over what it has.
-  const bool take = (f.hdr.flags & FLAG_RELAY_REQ) && rank(now_ms) < rank_of(f);
+  // A carrier that asks to be carried itself isn't sure to reach land: take over what it has. From one as far out
+  // as we are only what fits after the rest.
+  const uint8_t mine = rank(now_ms), theirs = rank_of(f);
+  const bool take = (f.hdr.flags & FLAG_RELAY_REQ) && (mine < theirs || (mine == theirs && mine >= 2));
   keep(f, now_ms);
   for (uint8_t i = 0; i < f.n_entries; ++i) {
     const RelayEntry& e = f.entries[i];
@@ -204,9 +216,9 @@ void BoatNode::handle_relay(const Frame& f, uint32_t now_ms) {
     } else if (take) {
       Location l;
       l.lat1e7 = e.lat1e7; l.lon1e7 = e.lon1e7; l.batt_pc = e.batt_pc;
-      relays_.upsert(e.src, e.seq, l, now_ms, e.age_4s * 4000u, rank_of(f) == 1);
+      relays_.upsert(e.src, e.seq, l, now_ms, e.age_4s * 4000u, theirs == 1 || mine == theirs);
     } else {
-      relays_.on_overheard(e.src, e.seq, now_ms, e.age_4s * 4000u);
+      relays_.on_overheard(e.src, e.seq);
     }
   }
 }
@@ -230,11 +242,13 @@ void BoatNode::handle_signed(const Frame& f, const uint8_t* buf, size_t len, uin
   const uint8_t limit = last_step ? K_SUPPRESS_NEAR : K_SUPPRESS;
 
   // A boat retries an SOS with the same seq but a new ts: that is a new frame to repeat, not a copy.
-  // A caller that doesn't know the time sends the same frame each time: there our own clock tells the calls apart.
-  const uint32_t made = f.hdr.ts ? f.hdr.ts : now_ms >> 13;
+  // A caller that doesn't know the time sends the same frame each time: there our own clock tells the calls apart,
+  // one in 33 s. More often would fill the channel when a caller that hears nobody sends it every 4 s.
+  const uint32_t made = f.hdr.ts ? f.hdr.ts : now_ms >> 15;
   const uint16_t key = type == PKT_SOS ? (uint16_t)(f.hdr.seq ^ made ^ (made >> 16)) : f.hdr.seq;
   if (dedup_.seen_then_insert(f.hdr.src, key, type)) {
     stats_.rx_dup++;
+    if (type == PKT_SOS && f.hdr.hops == 0) return;  // the caller again: that spares nobody the repeat
     repeats_.heard(f.hdr.src, key, type);           // counts towards staying quiet
     txq_.heard_repeat(buf, limit);             // also while ours waits for a free channel
     return;
@@ -249,7 +263,7 @@ void BoatNode::handle_signed(const Frame& f, const uint8_t* buf, size_t len, uin
     const uint8_t r = rank(now_ms);
     jitter = rand_range(JITTER_SOS_MIN_MS, JITTER_SOS_MAX_MS) + (r > 3 ? 3 : r) * (uint32_t)JITTER_SOS_STEP_MS;
   } else {
-    jitter = rand_range(JITTER_ACK_MIN_MS, last_step ? JITTER_ACK_NEAR_MAX_MS : JITTER_ACK_MAX_MS);
+    jitter = rand_range(JITTER_ACK_MIN_MS, JITTER_ACK_MAX_MS);
   }
   repeats_.schedule(buf, len, f.hdr.src, key, type, now_ms, jitter, limit);
 }
@@ -274,7 +288,7 @@ void BoatNode::plan_own_slot(uint32_t now_ms) {
   const uint32_t limit = by_land && LISTED_WINDOW_MS > 6 * cycle_ms(cycle_) ? LISTED_WINDOW_MS : 6 * cycle_ms(cycle_);
   const uint32_t since = known && (int32_t)(at - slot_since_ms_) > 0 ? at : slot_since_ms_;
   if (now_ms - since > limit &&
-      (link_.beacon_ok(now_ms) || gw_hops(now_ms) <= 2)) move_slot(now_ms);
+      (link_.beacon_ok(now_ms) || gw_hops(now_ms) < MAX_STEPS)) move_slot(now_ms);
 
   const int64_t utc = clock_.utc(now_ms), cyc = cycle_ms(cycle_);
   next_slot_utc_ = utc - utc % cyc + slot_start_ms(slot_);
@@ -286,19 +300,24 @@ void BoatNode::plan_own_slot(uint32_t now_ms) {
 bool BoatNode::plan_free_slot(uint32_t now_ms, uint32_t within_ms) {
   const int64_t utc = clock_.utc(now_ms), cyc = cycle_ms(cycle_);
   const uint16_t count = cycle_slots(cycle_), from = (uint16_t)rand_range(0, count - 1);
+  // Best one that was never heard in use, else any: a boat we rarely hear may still be sending in the others, and
+  // drown us or be drowned at someone in between.
+  int64_t found_at = 0;
   for (uint16_t i = 0; i < count; ++i) {
     const uint16_t s = (from + i * 37u) % count;           // 37 has no factor in common with 114, 228, 456
-    if (s == slot_ || !map_.free(s, now_ms, cycle_)) continue;
+    if (s == slot_ || !map_.free(s, now_ms, cycle_) || (found_at && !map_.never(s))) continue;
     int64_t at = utc - utc % cyc + slot_start_ms(s);
     if (at <= utc) at += cyc;
     if (at - utc > (int64_t)within_ms) continue;
     if (cycle_blocks(cycle_) == 1 && at / BLOCK_MS != utc / BLOCK_MS) continue;    // one location in each 30 s: they are numbered so
-    next_slot_utc_ = at;
-    next_extra_ = true;
-    next_relay_ = false;
-    return true;
+    found_at = at;
+    if (map_.never(s)) break;
   }
-  return false;
+  if (!found_at) return false;
+  next_slot_utc_ = found_at;
+  next_extra_ = true;
+  next_relay_ = false;
+  return true;
 }
 
 void BoatNode::move_slot(uint32_t now_ms) {
@@ -402,7 +421,7 @@ void BoatNode::send_location(uint32_t now_ms, uint32_t room_ms) {
   // Neighbours that don't fit it get every third frame, or this one if nobody else waits.
   bool pack = cycle_heard_ms_ && (own.lat1e7 != 0 || own.lon1e7 != 0);
   uint8_t n = 0;
-  if (own.gw_hops <= 2) {
+  if (own.gw_hops <= MAX_STEPS) {
     const Header h = header(PKT_PACK, seq, 0, now_ms);
     const bool others = relays_.needs_long_form(now_ms, own, h);
     if (pack && (!others || long_wait_ < 2)) n = relays_.pick(now_ms, entries, PACK_MAX_ENTRIES, &own, &h);
@@ -456,14 +475,18 @@ void BoatNode::tick(uint32_t now_ms) {
   sos_.tick(now_ms);
   uint8_t buf[MAX_FRAME_LEN];
 
-  // Own SOS: now, then after 12 s, 30 s, 1, 2, 5 min, every 5 min until answered/cancelled.
+  // Own SOS: now, then after 12 s, 30 s, 1, 2, 5 min, every 5 min until answered/cancelled, and in between as long
+  // as no other boat was heard passing it on.
   if (sos_.phase() == SosPhase::ACTIVE && sos_.next_retry_ms_from_now(now_ms) == 0) {
-    const Header h = header(PKT_SOS, sos_.seq(), journey_ ? FLAG_JOURNEY : 0, now_ms);
-    const size_t len = encode_sos(cfg_.key, h, loc_, sos_.reason(), sos_.user_id(), buf);
-    dedup_.seen_then_insert(cfg_.src, h.seq, PKT_SOS);
-    txq_.push(PRIO_SOS, buf, len);
+    if (sos_.new_call(now_ms)) {
+      Header h = header(PKT_SOS, sos_.seq(), journey_ ? FLAG_JOURNEY : 0, now_ms);
+      if (sos_.calls() >= SOS_WIDE_FROM) h.ttl = MESH_TTL_MAX;
+      encode_sos(cfg_.key, h, loc_, sos_.reason(), sos_.user_id(), sos_frame_);
+      hush(now_ms);
+    }
+    txq_.drop(PRIO_SOS);
+    txq_.push(PRIO_SOS, sos_frame_, SOS_LEN);
     sos_.note_tx(now_ms);
-    hush(now_ms);
     stats_.tx_sos++;
   }
 

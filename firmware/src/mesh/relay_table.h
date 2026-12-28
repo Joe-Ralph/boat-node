@@ -7,10 +7,10 @@
 // One row per neighbour; a newer seq replaces an older one and starts over.
 //
 // A location is wanted on land once. Rows nobody has carried yet go first, and
-// among them the one that is most news to land: made the longest after the
-// last location of that boat we know was carried. Between equals the newest
-// goes first; boats send in slots one after another, so the next carriers
-// share out what was just sent, and nobody works through old news. A frame with room left repeats rows carried once, by us or by
+// among them those that land has said it lacks. When more wait than a frame
+// holds, each carrier takes them in an order of its own that changes with every
+// location: carriers that can't hear each other then don't all send the same
+// ones, and no boat is always left behind. A frame with room left repeats rows carried once, by us or by
 // a boat we overheard: its slot is ours anyway, and the first copy may not
 // have arrived. A row is done after RELAY_MAX_COPIES, when land lists it in a
 // beacon, or when it is older than 15 min. Every 30 s land also says whose
@@ -21,14 +21,16 @@
 
 class RelayTable {
 public:
+  void begin(uint16_t own_src) { own_src_ = own_src; }
+
   // A neighbour asked to be carried. age_ms: how old the location already is.
   // copies: 1 if land has probably heard it already (a boat in range with weak
   // beacons), so it waits behind those that depend on us; RELAY_MAX_COPIES if
   // it is only to be carried should land say that it is missing.
   void upsert(uint16_t src, uint16_t seq, const Location& loc, uint32_t now_ms, uint32_t age_ms = 0, uint8_t copies = 0);
 
-  // Another boat was overheard carrying (src, seq), made age_ms ago.
-  void on_overheard(uint16_t src, uint16_t seq, uint32_t now_ms, uint32_t age_ms);
+  // Another boat was overheard carrying (src, seq).
+  void on_overheard(uint16_t src, uint16_t seq);
 
   // Land listed (src, seq) in a beacon.
   void on_gateway_ack(uint16_t src, uint16_t seq);
@@ -65,12 +67,12 @@ private:
     uint16_t before = 0;           // the seq this one replaced, 0 = none
     Location loc;
     uint32_t made_ms = 0;
-    bool     had = false;          // an earlier location of this boat was carried,
-    uint32_t had_ms = 0;           // made then
+    bool     missing = false;      // land said that it lacks this one
   };
   Row rows_[NEARBY_CACHE_SIZE];
+  uint16_t own_src_ = 0;
 
   void expire(uint32_t now_ms);
-  static uint32_t news(const Row& r);
+  uint32_t turn(const Row& r) const;
   static RelayEntry entry(const Row& r, uint32_t now_ms);
 };

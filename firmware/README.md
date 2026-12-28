@@ -11,7 +11,11 @@ and `../docs/boatnode-v3-slots.md` for when boats send and what they carry.
 - A boat **out of range** broadcasts its location asking neighbours to pass it on.
   Hearing its own location inside a neighbour's frame is its receipt.
 - **SOS** goes out at once, every boat repeats it once (boats near land first, quiet if two others already
-  did), and land answers with a signed acknowledgement that travels back the same way.
+  did), and land answers with a signed acknowledgement that travels back the same way. Until another boat is heard
+  passing it on, the caller sends it again every few seconds.
+- The same firmware runs on every boat, small or large; there is nothing to set for its size or build. How far a boat
+  is heard depends on **where the board sits**: antenna high, upright and outside, never in a steel cabin. The list is
+  in part 10 of `../docs/boatnode-v3-slots.md`.
 
 ## Layout
 

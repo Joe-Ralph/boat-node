@@ -38,7 +38,7 @@ class Config:
         self.freq_mhz = float(env.get("BOATNODE_FREQ_MHZ", "865.2"))
         self.datr = env.get("BOATNODE_DATR", "SF9BW125")
         self.codr = env.get("BOATNODE_CODR", "4/5")
-        self.tx_power = int(env.get("BOATNODE_TX_POWER_DBM", "14"))
+        self.tx_power = int(env.get("BOATNODE_TX_POWER_DBM", "17"))
         self.spool = env.get("BOATNODE_SPOOL", "/var/lib/boatnode-gateway/spool.jsonl")
         self.flush_every_s = float(env.get("BOATNODE_FLUSH_EVERY_S", "2"))
         self.log_frames = env.get("BOATNODE_LOG_FRAMES", "1") == "1"
@@ -100,6 +100,8 @@ class Service:
                                  "hops": frame.hops, "snr": snr, "rssi": rssi,
                                  "carried": [e.src for e in frame.entries]}))
         if upload:
+            if frame.ttl > p.TTL_USUAL:
+                raw = p.with_ttl(raw, p.TTL_USUAL)
             for r in p.as_relay(frame) if frame.type == p.PACK else [raw]:
                 self.uplink.enqueue(r, snr, rssi, self.wall())
             if frame.type in (p.SOS, p.CANCEL):
@@ -108,6 +110,9 @@ class Service:
     # ---------------------------------------------------------------- TX out
     def queue_tx(self, frame: bytes, front: bool = False) -> None:
         if front:
+            # The backend allows 4 repeats: too few for a boat with a low antenna, six boats away from land.
+            to = int.from_bytes(frame[14:16], "little")
+            frame = p.with_ttl(frame, max(p.TTL_USUAL, self.logic.sos_ttl.get(to, 0)))
             self.tx_queue.insert(0, frame)
             self.answers_soon.append((self.clock() + ANSWER_AGAIN_S, frame))
             self.answers_again.append(frame)

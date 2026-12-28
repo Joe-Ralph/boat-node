@@ -177,7 +177,12 @@ class LogicTests(unittest.TestCase):
         g = GatewayLogic()
         self.assertTrue(g.on_frame(F["sos"], 0)[1])
         self.assertFalse(g.on_frame(F["sos_hop1"], 5)[1])     # a repeat, too soon
-        self.assertTrue(g.on_frame(F["sos_hop1"], 9)[1])     # boat still asking
+        self.assertFalse(g.on_frame(F["sos_hop1"], 9)[1])    # the very same call: it has its answer
+        self.assertTrue(g.on_frame(F["sos_hop1"], 31)[1])
+        again = bytearray(F["sos_hop1"])                     # a new call: another time in it
+        again[8] ^= 1
+        again[-2:] = p.crc16_ccitt(bytes(again[:-2])).to_bytes(2, "little")
+        self.assertTrue(g.on_frame(bytes(again), 40)[1])
 
     def test_ignores_other_gateways(self):
         g = GatewayLogic()
@@ -249,6 +254,27 @@ class AnswerTests(unittest.TestCase):
             t[0] += 0.05
         self.assertEqual([round(x) for x, ty in sent if ty == p.ACK], [3, 8, 31])
         self.assertEqual([ty for x, ty in sent if 30 <= x < 31.5], [p.BEACON, p.HAVE, p.ACK])
+
+    def test_a_call_from_far_out_gets_its_answer_back_and_into_the_backend(self):
+        up, sent = [], []
+        svc = Service(Config({"BOATNODE_LOG_FRAMES": "0"}), clock=lambda: 0.0, wall=lambda: 1766220011.0)
+        svc.uplink.enqueue = lambda raw, *a: up.append(p.decode(raw))
+        sos = p.with_ttl(F["sos_hop1"], p.TTL_MAX)
+        svc.on_frame(sos, 5.0, -80)
+        self.assertEqual((up[0].type, up[0].ttl), (p.SOS, p.TTL_USUAL))       # all the backend accepts
+        self.assertEqual(up[0].raw[14:-2], sos[14:-2])
+        ack = bytearray(F["ack"])
+        ack[14:16] = sos[4:6]
+        ack[-2:] = p.crc16_ccitt(bytes(ack[:-2])).to_bytes(2, "little")
+        svc.queue_tx(bytes(ack), front=True)
+        self.assertEqual(p.decode(svc.tx_queue[0]).ttl, p.TTL_MAX)
+        svc.queue_tx(F["ack"], front=True)
+        self.assertEqual(p.decode(svc.tx_queue[0]).ttl, p.TTL_MAX if F["ack"][14:16] == sos[4:6] else p.TTL_USUAL)
+
+    def test_answer_may_be_repeated_all_the_way_out(self):
+        f = p.decode(p.with_ttl(F["ack"], p.TTL_MAX))
+        self.assertEqual((f.type, f.hops, f.ttl), (p.ACK, 0, p.TTL_MAX))
+        self.assertEqual(f.raw[14:-2], F["ack"][14:-2])       # signature and all
 
 
 class UploadTests(unittest.TestCase):
