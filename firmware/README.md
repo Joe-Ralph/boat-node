@@ -1,14 +1,21 @@
 # BoatNode firmware (v3 mesh, original v1 board)
 
 Runs on the original v1 PCB: ESP32-WROOM-32E, RFM95 (SX1276), GY-NEO6MV2 GPS,
-WS2812B status light, TP4056 charger. Design: `../docs/boatnode-v3-relay.md`.
+WS2812B status light, TP4056 charger. Design: `../docs/boatnode-v3-relay.md`,
+and `../docs/boatnode-v3-slots.md` for when boats send and what they carry.
 
 - A boat **in range** of the land gateway sends its location straight to land and
-  carries the latest location of up to 6 out-of-range neighbours in the same frame.
+  carries the latest location of up to 7 neighbours in the same frame.
+- Every boat has its own moment to send, from GPS time and its **mesh id: give out ids
+  in a row, below 232**. A location goes out every 30 s (up to 54 boats), 60 s (up to 108) or less often.
 - A boat **out of range** broadcasts its location asking neighbours to pass it on.
   Hearing its own location inside a neighbour's frame is its receipt.
-- **SOS** goes out at once, every boat repeats it once (quiet if two others already
-  did), and land answers with a signed acknowledgement that travels back the same way.
+- **SOS** goes out at once, every boat repeats it once (boats near land first, quiet if two others already
+  did), and land answers with a signed acknowledgement that travels back the same way. Until another boat is heard
+  passing it on, the caller sends it again every few seconds.
+- The same firmware runs on every boat, small or large; there is nothing to set for its size or build. How far a boat
+  is heard depends on **where the board sits**: antenna high, upright and outside, never in a steel cabin. The list is
+  in part 10 of `../docs/boatnode-v3-slots.md`.
 
 ## Layout
 

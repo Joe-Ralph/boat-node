@@ -4,7 +4,7 @@
 #include <string.h>
 
 bool RepeatQueue::schedule(const uint8_t* frame, size_t len, uint16_t src, uint16_t seq,
-                           uint8_t type, uint32_t now_ms, uint32_t jitter_ms) {
+                           uint8_t type, uint32_t now_ms, uint32_t jitter_ms, uint8_t limit) {
   if (len > MAX_FRAME_LEN) return false;
   for (auto& s : slots_)
     if (s.fwd.matches(src, seq, type)) return false;     // already waiting
@@ -13,7 +13,7 @@ bool RepeatQueue::schedule(const uint8_t* frame, size_t len, uint16_t src, uint1
     memcpy(s.buf, frame, len);
     s.len = (uint8_t)len;
     if (!bump_hops(s.buf, len)) return false;           // past TTL
-    s.fwd.start(src, seq, type, now_ms, jitter_ms, s.buf[OFF_HOPS], s.buf[OFF_TTL]);
+    s.fwd.start(src, seq, type, now_ms, jitter_ms, s.buf[OFF_HOPS], s.buf[OFF_TTL], limit);
     return true;
   }
   return false;

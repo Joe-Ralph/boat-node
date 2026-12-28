@@ -23,12 +23,18 @@ public:
   // Copy the next frame out without removing it. Returns length, 0 if empty.
   size_t peek(uint8_t* out) const;
   void   pop();
+  uint8_t top_prio() const;                 // of the frame peek() gives; only when not empty()
+  void   drop(uint8_t prio);                // forget every frame of this priority
+
+  // Another boat was heard repeating a frame we still have waiting as a repeat (same type, src, seq, ts):
+  // after `limit` of them ours isn't needed any more.
+  void   heard_repeat(const uint8_t* frame, uint8_t limit);
 
   uint8_t size() const { return size_; }
   bool    empty() const { return size_ == 0; }
 
 private:
-  struct Item { uint8_t prio; uint32_t order; uint8_t len; uint8_t buf[MAX_FRAME_LEN]; bool used; };
+  struct Item { uint8_t prio; uint32_t order; uint8_t len; uint8_t buf[MAX_FRAME_LEN]; bool used; uint8_t heard; };
   Item     items_[CAP] = {};
   uint8_t  size_ = 0;
   uint32_t next_order_ = 0;

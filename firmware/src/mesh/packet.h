@@ -14,8 +14,16 @@
 //   POS     hdr | lat i32 lon i32 spd u16 hdg u16 batt u8 gw_hops u8 | crc u16      = 30 B
 //   RELAY   hdr | own location (14 B, as POS body) | n u8 | n x entry(14 B) | crc  = 31 + 14n B
 //           entry = src u16 seq u16 lat i32 lon i32 age u8 (4 s units) batt u8
+//   PACK    hdr | lat i32 lon i32 spd u16 hdg u16 | batt and gw_hops u8 | n x packed entry(6 B) | crc
+//                                                                                 = 29 + 6n B
+//           batt and gw_hops: high nibble battery in steps of 7 %, low nibble hops; 15 = unknown
+//           packed entry = src u16, dlat and dlon 12 bits each (from own location, in 1.6e-4 deg,
+//           about 18 m), then bits 0-3: hdr.seq - seq, bits 4-6: when in its 30 s it was made, in
+//           4 s steps, bit 7: battery low
 //   BEACON  hdr | n_direct u8 n_relayed u8 | (n_direct + n_relayed) x {src u16 seq u16} | crc
 //                                                                                 = 18 + 4n B
+//   HAVE    hdr | 29 B, bit (src % 232) set = land has that boat's location of the last send
+//           cycle, the one that ended with seq hdr.seq (a boat's seq is unix time / 30) | crc = 45 B
 //   SOS     hdr | lat lon spd hdg batt reason u8 trigger_user u16 | hmac[4] | crc = 36 B
 //   ACK     hdr | ack_src u16 ack_seq u16 status u8 | hmac[4] | crc              = 25 B
 //   CANCEL  hdr | cancel_seq u16 trigger_user u16 | hmac[4] | crc                = 24 B
@@ -29,7 +37,10 @@ constexpr size_t LOC_BODY_LEN   = 14;
 constexpr size_t RELAY_ENTRY_LEN = 14;
 constexpr size_t POS_LEN        = HDR_LEN + LOC_BODY_LEN + 2;                 // 30
 constexpr size_t RELAY_LEN(uint8_t n) { return HDR_LEN + LOC_BODY_LEN + 1 + n * RELAY_ENTRY_LEN + 2; }
+constexpr size_t PACK_LEN(uint8_t n) { return HDR_LEN + LOC_BODY_LEN - 1 + n * 6 + 2; }
 constexpr size_t BEACON_LEN(uint8_t n) { return HDR_LEN + 2 + n * 4 + 2; }
+constexpr size_t HAVE_BYTES     = HAVE_BITS / 8;
+constexpr size_t HAVE_LEN       = HDR_LEN + HAVE_BYTES + 2;                   // 45
 constexpr size_t SOS_LEN        = HDR_LEN + 16 + 4 + 2;                       // 36
 constexpr size_t ACK_LEN        = HDR_LEN + 5 + 4 + 2;                        // 25
 constexpr size_t CANCEL_LEN     = HDR_LEN + 4 + 4 + 2;                        // 24
@@ -72,15 +83,17 @@ struct AckRef {
 
 struct Frame {
   Header   hdr;
-  // POS, RELAY (own), SOS
+  // POS, RELAY and PACK (own), SOS
   Location loc;
-  // RELAY
+  // RELAY, PACK
   uint8_t    n_entries = 0;
-  RelayEntry entries[RELAY_MAX_ENTRIES];
+  RelayEntry entries[PACK_MAX_ENTRIES > RELAY_MAX_ENTRIES ? PACK_MAX_ENTRIES : RELAY_MAX_ENTRIES];
   // BEACON: acks[0..n_direct) heard directly, acks[n_direct..n_direct+n_relayed) carried by a relay
   uint8_t  n_direct  = 0;
   uint8_t  n_relayed = 0;
   AckRef   acks[BEACON_MAX_ACKS];
+  // HAVE
+  uint8_t  have[HAVE_BYTES] = {};
   // SOS / CANCEL
   uint8_t  reason       = 0;
   uint16_t trigger_user = 0;

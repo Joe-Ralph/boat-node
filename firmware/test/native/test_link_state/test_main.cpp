@@ -1,16 +1,10 @@
 #include <unity.h>
-#include <initializer_list>
 #include "mesh/link_state.h"
 
 static const float GOOD = 0.0f, WEAK = -11.0f;
 
-static void beacon(LinkState& l, uint32_t t, float snr,
-                   std::initializer_list<uint16_t> direct = {},
-                   std::initializer_list<uint16_t> relayed = {}) {
-  uint16_t d[8], r[8]; uint8_t nd = 0, nr = 0;
-  for (auto s : direct) d[nd++] = s;
-  for (auto s : relayed) r[nr++] = s;
-  l.on_beacon(t, snr, true, d, nd, r, nr);
+static void beacon(LinkState& l, uint32_t t, float snr, bool direct_self = false, bool relayed_self = false) {
+  l.on_beacon(t, snr, true, direct_self, relayed_self);
 }
 
 void test_starts_isolated() {
@@ -27,59 +21,47 @@ void test_beacon_alone_is_not_in_range() {
 
 void test_beacon_plus_listing_is_in_range() {
   LinkState l;
-  l.on_own_send(1, 1000);
-  beacon(l, 30000, GOOD, {1});
+  beacon(l, 30000, GOOD, true);
   TEST_ASSERT_TRUE(l.in_range(30000));
 }
 
 void test_weak_beacon_does_not_count() {
   LinkState l;
-  l.on_own_send(1, 1000);
-  beacon(l, 30000, WEAK, {1});
+  beacon(l, 30000, WEAK, true);
   TEST_ASSERT_FALSE(l.in_range(30000));
 }
 
 void test_three_missed_beacons_drop_out() {
   LinkState l;
-  l.on_own_send(1, 1000);
-  beacon(l, 30000, GOOD, {1});
+  beacon(l, 30000, GOOD, true);
   TEST_ASSERT_TRUE(l.in_range(30000 + 90000));
   TEST_ASSERT_FALSE(l.in_range(30000 + BEACON_TIMEOUT_MS + 1));
 }
 
-void test_three_unlisted_sends_drop_out_even_with_beacons() {
+// Land lists boats in turn, so one listing lasts for many sends, but not for ever.
+void test_one_listing_lasts_ten_minutes() {
   LinkState l;
-  l.on_own_send(1, 0);
-  beacon(l, 30000, GOOD, {1});
+  beacon(l, 30000, GOOD, true);
   uint32_t t = 30000;
-  for (uint16_t s = 2; s <= 4; ++s) {
-    l.on_own_send(s, t);
-    t += SEND_ACK_WINDOW_MS + 1000;
-    beacon(l, t, GOOD);                // land keeps beaconing but never lists us
-  }
-  TEST_ASSERT_EQUAL(3, l.consecutive_missed());
-  TEST_ASSERT_FALSE(l.in_range(t));
-  // Land lists us again -> back in range.
-  l.on_own_send(5, t);
-  beacon(l, t + 30000, GOOD, {5});
+  while (t - 30000 < LISTED_WINDOW_MS) { t += 30000; beacon(l, t, GOOD); }
+  TEST_ASSERT_TRUE(l.in_range(30000 + LISTED_WINDOW_MS));
+  TEST_ASSERT_FALSE(l.in_range(30000 + LISTED_WINDOW_MS + 1));   // land stopped hearing us
+  beacon(l, t + 30000, GOOD, true);
   TEST_ASSERT_TRUE(l.in_range(t + 30000));
 }
 
-void test_two_misses_keep_in_range() {
+void test_little_margin_is_in_range_but_not_strong() {
   LinkState l;
-  l.on_own_send(1, 0);
-  beacon(l, 30000, GOOD, {1});
-  l.on_own_send(2, 30000);
-  l.on_own_send(3, 31000);
-  beacon(l, 120000, GOOD);
-  TEST_ASSERT_EQUAL(2, l.consecutive_missed());
-  TEST_ASSERT_TRUE(l.in_range(120000));
+  beacon(l, 0, -8.0f, true);
+  TEST_ASSERT_TRUE(l.in_range(0));
+  TEST_ASSERT_FALSE(l.strong(0));
+  for (int i = 1; i <= 4; ++i) beacon(l, i * 30000, 2.0f);
+  TEST_ASSERT_TRUE(l.strong(120000));
 }
 
 void test_relayed_listing_is_receipt_not_in_range() {
   LinkState l;
-  l.on_own_send(1, 0);
-  beacon(l, 30000, GOOD, {}, {1});     // land got us only through a neighbour
+  beacon(l, 30000, GOOD, false, true);     // land got us only through a neighbour
   TEST_ASSERT_EQUAL((int)LinkPhase::RELAYED, (int)l.phase(30000));
 }
 
@@ -97,8 +79,8 @@ int main(int, char**) {
   RUN_TEST(test_beacon_plus_listing_is_in_range);
   RUN_TEST(test_weak_beacon_does_not_count);
   RUN_TEST(test_three_missed_beacons_drop_out);
-  RUN_TEST(test_three_unlisted_sends_drop_out_even_with_beacons);
-  RUN_TEST(test_two_misses_keep_in_range);
+  RUN_TEST(test_one_listing_lasts_ten_minutes);
+  RUN_TEST(test_little_margin_is_in_range_but_not_strong);
   RUN_TEST(test_relayed_listing_is_receipt_not_in_range);
   RUN_TEST(test_relay_receipt_expires_after_five_minutes);
   return UNITY_END();

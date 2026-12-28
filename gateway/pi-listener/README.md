@@ -13,10 +13,15 @@ boats ))) SX1302 HAT -- lora_pkt_fwd --UDP 127.0.0.1:1700--> boatnode_gw --HTTPS
 What it does
 - Passes every boat frame (location, relay bundle, SOS, cancel) to the backend.
   If the internet drops, frames wait in a spool file and go when it's back.
-- Every 30 s sends the beacon: the gateway's time, plus which locations it heard
-  directly and which arrived carried by another boat. Boats use this to decide
-  whether they're in range.
-- Sends land's signed answer to an SOS as soon as the backend returns it.
+- At the start of every 30 s of GPS time sends the beacon: the time, how often the
+  fleet should send, and 8 of the boats it hears directly, in turn. Boats use this
+  to decide whether they're in range. Right after it, a map of whose locations of
+  the last send cycle have arrived, so that boats carry again only what is missing.
+- Sends land's signed answer to an SOS as soon as the backend returns it, again
+  after 4.5 s, and once more in its next 30 s window.
+- Turns the short bundles boats send into relay frames, so the backend sees nothing new.
+- Goes by the boats' GPS time if this computer's clock is more than 0.1 s off.
+  Run NTP or chrony all the same: until boats are heard, its own clock is all it has.
 - Holds no boat secrets: the backend checks and signs SOS frames.
 
 Needs only Python 3.9+ (standard library).
