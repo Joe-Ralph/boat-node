@@ -14,7 +14,7 @@
 // a boat we overheard: its slot is ours anyway, and the first copy may not
 // have arrived. A row is done after RELAY_MAX_COPIES, when land lists it in a
 // beacon, or when it is older than 15 min. Every 30 s land also says whose
-// locations of the 30 s before it has: those are done too, and the ones it
+// locations of the last cycle it has: those are done too, and the ones it
 // lacks are wanted again, however often they were carried. That covers boats
 // near land as well: their rows wait here only in case land missed them. Done rows stay in the table, so
 // the same location heard again by another way isn't taken for a new one.
@@ -33,20 +33,21 @@ public:
   // Land listed (src, seq) in a beacon.
   void on_gateway_ack(uint16_t src, uint16_t seq);
 
-  // Land said which boats' locations with this seq it has (bit src % HAVE_BITS).
-  void on_have(uint16_t seq, const uint8_t bits[]);
+  // Land said which boats' locations it has (bit src % HAVE_BITS) of the
+  // `blocks` seqs up to and including this one: one send cycle.
+  void on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[]);
 
   // Pick up to `max` rows for the next RELAY frame. They count as carried once
   // sent() says that the frame went out. Returns how many were written to out. With `own`, only rows that fit into
-  // a PACK frame of a boat there with sequence number own_seq.
-  uint8_t pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Location* own = nullptr, uint16_t own_seq = 0);
+  // a PACK frame of a boat there with this header.
+  uint8_t pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Location* own = nullptr, const Header* h = nullptr);
 
   // The frame of the last pick() is on air.
   void sent();
 
   // Is a row waiting for its first carry that a PACK frame can't take? (An older
   // boat's sequence numbers don't follow the time.)
-  bool needs_long_form(uint32_t now_ms, const Location& own, uint16_t own_seq);
+  bool needs_long_form(uint32_t now_ms, const Location& own, const Header& h);
 
   // Rows waiting for their first carry.
   uint8_t pending(uint32_t now_ms);
@@ -61,6 +62,7 @@ private:
     bool     picked = false;       // in the frame that is waiting to go out
     uint8_t  copies = 0;
     uint16_t src = 0, seq = 0;
+    uint16_t before = 0;           // the seq this one replaced, 0 = none
     Location loc;
     uint32_t made_ms = 0;
     bool     had = false;          // an earlier location of this boat was carried,
@@ -70,5 +72,5 @@ private:
 
   void expire(uint32_t now_ms);
   static uint32_t news(const Row& r);
-  static bool     fits(const Row& r, const Location& own, uint16_t own_seq);
+  static RelayEntry entry(const Row& r, uint32_t now_ms);
 };

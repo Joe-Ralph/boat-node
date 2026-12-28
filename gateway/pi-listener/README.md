@@ -16,7 +16,7 @@ What it does
 - At the start of every 30 s of GPS time sends the beacon: the time, how often the
   fleet should send, and 8 of the boats it hears directly, in turn. Boats use this
   to decide whether they're in range. Right after it, a map of whose locations of
-  the last 30 s have arrived, so that boats carry again only what is missing.
+  the last send cycle have arrived, so that boats carry again only what is missing.
 - Sends land's signed answer to an SOS as soon as the backend returns it, again
   after 4.5 s, and once more in its next 30 s window.
 - Turns the short bundles boats send into relay frames, so the backend sees nothing new.

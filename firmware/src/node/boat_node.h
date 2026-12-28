@@ -91,6 +91,7 @@ private:
   bool     fix_ = false;
   bool     journey_ = false;
   uint16_t loc_seq_ = 0;
+  bool     loc_sent_ = true;           // it went out
   uint16_t ctl_seq_ = 0;
   uint32_t next_loc_ms_ = 0;           // without a clock
   uint32_t loc_latest_ms_ = 0;         // the queued location may start until here

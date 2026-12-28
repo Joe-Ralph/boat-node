@@ -11,8 +11,9 @@ constexpr uint32_t airtime_ms(size_t n) {
   return (uint32_t)((MESH_PREAMBLE + 4.25f + 8 + blocks * MESH_CR) * 4.096f + 0.5f);
 }
 
-constexpr uint32_t cycle_ms(uint8_t code)   { return 2 * BLOCK_MS << (code - 1); }                        // 60, 120, 240 s
-constexpr uint16_t cycle_slots(uint8_t code) { return (uint16_t)(2 * SLOTS_PER_BLOCK << (code - 1)); }    // 114, 228, 456
+constexpr uint8_t  cycle_blocks(uint8_t code) { return CYCLE_BLOCKS[code]; }
+constexpr uint32_t cycle_ms(uint8_t code)     { return CYCLE_BLOCKS[code] * BLOCK_MS; }
+constexpr uint16_t cycle_slots(uint8_t code)  { return CYCLE_BLOCKS[code] * SLOTS_PER_BLOCK; }
 constexpr uint32_t slot_start_ms(uint16_t slot) {
   return (slot / SLOTS_PER_BLOCK) * BLOCK_MS + LAND_WINDOW_MS + (slot % SLOTS_PER_BLOCK) * SLOT_MS;
 }
@@ -26,8 +27,9 @@ constexpr uint8_t cycle_flags(uint8_t code)    { return (uint8_t)(code << FLAG_C
 
 // How long the cycle should be for this many boats. `now` keeps it from flapping at the edges.
 inline uint8_t cycle_for(uint16_t boats, uint8_t now) {
-  uint8_t c = boats <= CYCLE_BOATS_SHORT ? 1 : boats <= CYCLE_BOATS_MID ? 2 : 3;
-  if (c < now && boats > (now == 3 ? CYCLE_BOATS_MID : CYCLE_BOATS_SHORT) * 9u / 10u) c = now;
+  uint8_t c = 1;
+  while (c < CYCLE_CODE_MAX && boats > CYCLE_BLOCKS[c] * BOATS_PER_BLOCK) ++c;
+  if (c < now && boats > CYCLE_BLOCKS[now - 1] * BOATS_PER_BLOCK * 9u / 10u) c = now;
   return c;
 }
 

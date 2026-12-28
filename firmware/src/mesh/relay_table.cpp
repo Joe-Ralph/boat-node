@@ -23,8 +23,9 @@ void RelayTable::upsert(uint16_t src, uint16_t seq, const Location& loc, uint32_
   const bool same = r->used && r->src == src;
   const bool had = same && r->had;
   const uint32_t had_ms = r->had_ms;
+  const uint16_t before = same ? r->seq : 0;
   *r = Row{};
-  r->had = had; r->had_ms = had_ms;
+  r->had = had; r->had_ms = had_ms; r->before = before;
   r->used = true; r->src = src; r->seq = seq; r->loc = loc; r->made_ms = now_ms - age_ms; r->copies = copies;
   r->done = copies >= RELAY_MAX_COPIES;
 }
@@ -46,10 +47,12 @@ void RelayTable::on_gateway_ack(uint16_t src, uint16_t seq) {
     if (r.used && r.src == src && !seq_newer(r.seq, seq)) { r.done = true; r.had = true; r.had_ms = r.made_ms; }
 }
 
-void RelayTable::on_have(uint16_t seq, const uint8_t bits[]) {
+void RelayTable::on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[]) {
   for (auto& r : rows_) {
-    if (!r.used || r.seq != seq) continue;
+    if (!r.used || (uint16_t)(seq - r.seq) >= blocks) continue;
     const uint16_t b = r.src % HAVE_BITS;
+    // It sent twice in one cycle: land may have the first of them and not this one.
+    if (bits[b / 8] >> (b % 8) & 1 && r.copies == 0 && r.before && (uint16_t)(r.seq - r.before) < blocks) continue;
     if (bits[b / 8] >> (b % 8) & 1) { r.done = true; r.had = true; r.had_ms = r.made_ms; }
     else { r.done = false; r.copies = 0; }
   }
@@ -66,13 +69,13 @@ void RelayTable::expire(uint32_t now_ms) {
     if (r.used && now_ms - r.made_ms > RELAY_ENTRY_MAX_AGE_MS) r.used = false;
 }
 
-uint8_t RelayTable::pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Location* own, uint16_t own_seq) {
+uint8_t RelayTable::pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Location* own, const Header* h) {
   expire(now_ms);
   for (auto& r : rows_) r.picked = false;
   uint8_t n = 0;
   bool taken[NEARBY_CACHE_SIZE] = {};
   if (own)
-    for (int i = 0; i < NEARBY_CACHE_SIZE; ++i) taken[i] = !fits(rows_[i], *own, own_seq);
+    for (int i = 0; i < NEARBY_CACHE_SIZE; ++i) taken[i] = !fits_pack(*h, *own, entry(rows_[i], now_ms));
   while (n < max) {
     int best = -1;
     for (int i = 0; i < NEARBY_CACHE_SIZE; ++i) {
@@ -89,11 +92,7 @@ uint8_t RelayTable::pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Lo
     taken[best] = true;
     Row& r = rows_[best];
     r.picked = true;
-    RelayEntry& e = out[n++];
-    e.src = r.src; e.seq = r.seq; e.lat1e7 = r.loc.lat1e7; e.lon1e7 = r.loc.lon1e7;
-    e.batt_pc = r.loc.batt_pc;
-    const uint32_t age_4s = (now_ms - r.made_ms) / 4000;
-    e.age_4s = age_4s > 255 ? 255 : (uint8_t)age_4s;
+    out[n++] = entry(r, now_ms);
   }
   return n;
 }
@@ -107,15 +106,17 @@ void RelayTable::sent() {
   }
 }
 
-bool RelayTable::fits(const Row& r, const Location& own, uint16_t own_seq) {
+RelayEntry RelayTable::entry(const Row& r, uint32_t now_ms) {
   RelayEntry e;
-  e.seq = r.seq; e.lat1e7 = r.loc.lat1e7; e.lon1e7 = r.loc.lon1e7;
-  return fits_pack(own, own_seq, e);
+  e.src = r.src; e.seq = r.seq; e.lat1e7 = r.loc.lat1e7; e.lon1e7 = r.loc.lon1e7; e.batt_pc = r.loc.batt_pc;
+  const uint32_t age_4s = (now_ms - r.made_ms) / 4000;
+  e.age_4s = age_4s > 255 ? 255 : (uint8_t)age_4s;
+  return e;
 }
 
-bool RelayTable::needs_long_form(uint32_t now_ms, const Location& own, uint16_t own_seq) {
+bool RelayTable::needs_long_form(uint32_t now_ms, const Location& own, const Header& h) {
   expire(now_ms);
-  for (auto& r : rows_) if (r.used && !r.done && r.copies == 0 && !fits(r, own, own_seq)) return true;
+  for (auto& r : rows_) if (r.used && !r.done && r.copies == 0 && !fits_pack(h, own, entry(r, now_ms))) return true;
   return false;
 }
 

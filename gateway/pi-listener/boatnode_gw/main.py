@@ -100,9 +100,8 @@ class Service:
                                  "hops": frame.hops, "snr": snr, "rssi": rssi,
                                  "carried": [e.src for e in frame.entries]}))
         if upload:
-            if frame.type == p.PACK:
-                raw = p.as_relay(frame)
-            self.uplink.enqueue(raw, snr, rssi, self.wall())
+            for r in p.as_relay(frame) if frame.type == p.PACK else [raw]:
+                self.uplink.enqueue(r, snr, rssi, self.wall())
             if frame.type in (p.SOS, p.CANCEL):
                 self.flush_now.set()
 

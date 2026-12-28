@@ -5,7 +5,7 @@
   fleet's send cycle is and lists 8 boats: those heard directly in turn, the
   longest unlisted first (it decides whether a boat counts as "in range"), then
   with room left those that arrived inside RELAY frames. A HAVE frame after it
-  says whose locations of the last 30 s arrived at all, so that boats carry
+  says whose locations of the last cycle arrived at all, so that boats carry
   again what is missing and nothing else.
 - SOS copies are forwarded to the backend at most every 8 s per (boat, seq);
   the backend checks the signature and returns the signed answer to transmit.
@@ -31,6 +31,7 @@ class _Boat:
     carried: bool = False
     listed_at: float = -1.0
     fresh: bool = True               # not listed with this seq yet
+    seq_at: float = 0.0
 
 
 class GatewayLogic:
@@ -38,11 +39,10 @@ class GatewayLogic:
         self.gw_src = gw_src
         self.beacon_seq = 0
         self.beacon_block = -1       # the 30 s block the last beacon went out in
-        self.cycle = 1
+        self.cycle = 1               # code, see protocol.CYCLE_BLOCKS
         self._told = 0               # the longest cycle boats named: after a restart land doesn't know all boats yet
         self._first_at: float | None = None
         self._boats: dict[int, _Boat] = {}
-        self._have: "OrderedDict[int, set[int]]" = OrderedDict()   # seq (time / 30 s) -> boats
         self._seen: "OrderedDict[tuple[int, int, int], None]" = OrderedDict()
         self._sos_forwarded: dict[tuple[int, int], float] = {}
         self.stats = {"rx": 0, "rx_bad": 0, "rx_dup": 0, "beacons": 0}
@@ -89,12 +89,12 @@ class GatewayLogic:
         return f, False                           # ACK copies from boats: nothing to do
 
     def _note(self, src: int, seq: int, direct: bool, now: float) -> None:
-        self._have.setdefault(seq, set()).add(src)
         b = self._boats.get(src)
         if b is None:
-            b = self._boats[src] = _Boat(seq, now)
-        elif 0 < (seq - b.seq) & 0xFFFF < 0x8000:
-            b.seq, b.fresh = seq, True
+            b = self._boats[src] = _Boat(seq, now, seq_at=now)
+        # Nothing newer for minutes: a boat that numbered from 1 until it knew the time.
+        elif 0 < (seq - b.seq) & 0xFFFF < 0x8000 or (seq != b.seq and now - b.seq_at > 240):
+            b.seq, b.fresh, b.seq_at = seq, True, now
         b.heard_at = now
         if direct:
             b.direct_at = now
@@ -125,17 +125,17 @@ class GatewayLogic:
             self._boats[src].listed_at, self._boats[src].fresh = now, False
         self.beacon_seq = (self.beacon_seq + 1) & 0xFFFF
         self.stats["beacons"] += 1
-        while len(self._have) > 200:                 # older firmware counts its seqs from 1: they come and go
-            self._have.popitem(last=False)
         code = self.cycle if self._boats else 0      # nobody heard yet: boats keep the cycle they have
         return p.encode_beacon(self.gw_src, self.beacon_seq, int(utc), direct, relayed, code << p.CYCLE_SHIFT)
 
     def make_have(self, utc: float) -> bytes:
         block = int(utc // p.BLOCK_S) - 1 & 0xFFFF
-        have = self._have.get(block, set())
-        # Two boats can share a bit: it has to be true of both. A boat sends in every 2nd, 4th or 8th block, so its
-        # last number tells if one is due.
-        due = {s % p.HAVE_BITS for s, b in self._boats.items()
-               if 1 <= (block - b.seq) & 0xFFFF <= 40 and ((block - b.seq) & 0xFFFF) % (2 << (self.cycle - 1)) == 0}
-        return p.encode_have(self.gw_src, block, int(utc), {s for s in have if s % p.HAVE_BITS not in due},
+        have, lacks = set(), set()
+        for src, b in self._boats.items():
+            since = (block - b.seq + 1 & 0xFFFF) - 1     # -1: a boat that sent twice in a block is one ahead
+            if since <= 40:                              # older firmware counts its seqs from 1: not these
+                (have if since < p.CYCLE_BLOCKS[self.cycle] else lacks).add(src)
+        # Two boats can share a bit: it has to be true of both.
+        lacks = {s % p.HAVE_BITS for s in lacks}
+        return p.encode_have(self.gw_src, block, int(utc), {s for s in have if s % p.HAVE_BITS not in lacks},
                              self.cycle << p.CYCLE_SHIFT)

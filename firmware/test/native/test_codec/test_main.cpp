@@ -90,31 +90,42 @@ void test_beacon_roundtrip() {
   TEST_ASSERT_EQUAL(70, f.acks[2].seq);
 }
 
-void test_pack_roundtrip_within_two_metres() {
-  RelayEntry e[5];
-  for (int i = 0; i < 5; ++i) { e[i].src = 100 + i; e[i].seq = 65530 + i * 3; e[i].lat1e7 = 95012345 + (i - 2) * 1234567; e[i].lon1e7 = 792345678 - (i - 2) * 1999999; e[i].age_4s = i * 9; e[i].batt_pc = i ? i * 25 : BATT_UNKNOWN; }
+void test_pack_roundtrip() {
+  constexpr uint32_t ts = 1766220007 - 1766220007 % (30 * 65536) + 30 * 7 + 17;     // seqs wrap between the oldest entry and ours
+  Header h = hdr(PKT_PACK, 9, (uint16_t)(ts / 30));
+  h.ts = ts;
+  TEST_ASSERT_EQUAL(7, h.seq);
+  RelayEntry e[7];
+  for (int i = 0; i < 7; ++i) {
+    const uint32_t age = 3 + i * 52;
+    e[i].src = 100 + i * 9000; e[i].seq = (uint16_t)((ts - age) / 30); e[i].age_4s = age / 4;
+    e[i].lat1e7 = 95012345 + (i - 3) * 1034567; e[i].lon1e7 = 792345678 - (i - 3) * 999999; e[i].batt_pc = i ? i * 9 : BATT_UNKNOWN;
+    TEST_ASSERT_TRUE(fits_pack(h, loc(), e[i]));
+  }
   uint8_t buf[MAX_FRAME_LEN];
-  const Header h = hdr(PKT_PACK, 9, 7);                       // seqs wrap between the oldest entry and ours
-  for (auto& x : e) TEST_ASSERT_TRUE(fits_pack(loc(), h.seq, x));
-  const size_t n = encode_pack(h, loc(), e, 5, buf);
+  const size_t n = encode_pack(h, loc(), e, 7, buf);
   TEST_ASSERT_EQUAL(71, n);
   Frame f;
   TEST_ASSERT_EQUAL(DecOk, decode(buf, n, &f));
-  TEST_ASSERT_EQUAL(5, f.n_entries);
-  for (int i = 0; i < 5; ++i) {
+  TEST_ASSERT_EQUAL(7, f.n_entries);
+  TEST_ASSERT_EQUAL_INT32(loc().lat1e7, f.loc.lat1e7);
+  TEST_ASSERT_EQUAL(loc().batt_pc / 7 * 7, f.loc.batt_pc);
+  TEST_ASSERT_EQUAL(loc().gw_hops, f.loc.gw_hops);
+  for (int i = 0; i < 7; ++i) {
     TEST_ASSERT_EQUAL(e[i].src, f.entries[i].src);
     TEST_ASSERT_EQUAL(e[i].seq, f.entries[i].seq);
-    TEST_ASSERT_EQUAL(e[i].age_4s, f.entries[i].age_4s);
+    TEST_ASSERT_TRUE(f.entries[i].age_4s <= e[i].age_4s + 1 && f.entries[i].age_4s + 1 >= e[i].age_4s);
     const int32_t a = f.entries[i].lat1e7 - e[i].lat1e7, o = f.entries[i].lon1e7 - e[i].lon1e7;
-    TEST_ASSERT_TRUE(a <= 100 && a >= -100 && o <= 100 && o >= -100);   // 1e-5 deg, 1.1 m
+    TEST_ASSERT_TRUE(a <= 800 && a >= -800 && o <= 800 && o >= -800);   // 9 m
+    TEST_ASSERT_TRUE(i == 1 ? f.entries[i].batt_pc < 10 : f.entries[i].batt_pc == BATT_UNKNOWN);
   }
-  TEST_ASSERT_EQUAL(BATT_UNKNOWN, f.entries[0].batt_pc);
-  TEST_ASSERT_EQUAL(98, f.entries[4].batt_pc);
-  e[0].seq = 7 - 16;
-  TEST_ASSERT_FALSE(fits_pack(loc(), h.seq, e[0]));           // too old
+  e[0].seq = (uint16_t)(h.seq - 16);
+  TEST_ASSERT_FALSE(fits_pack(h, loc(), e[0]));               // too old
   e[1].lat1e7 += 9000000;
-  TEST_ASSERT_FALSE(fits_pack(loc(), h.seq, e[1]));           // too far
-  TEST_ASSERT_FALSE(fits_pack(Location(), h.seq, e[2]));      // our own position isn't known, or private
+  TEST_ASSERT_FALSE(fits_pack(h, loc(), e[1]));               // too far
+  TEST_ASSERT_FALSE(fits_pack(h, Location(), e[2]));          // our own position isn't known, or private
+  e[3].seq -= 4;
+  TEST_ASSERT_FALSE(fits_pack(h, loc(), e[3]));               // its number isn't the time: an older boat
 }
 
 void test_have_roundtrip() {
@@ -222,7 +233,7 @@ int main(int, char**) {
   RUN_TEST(test_relay_roundtrip);
   RUN_TEST(test_relay_clips_to_six);
   RUN_TEST(test_beacon_roundtrip);
-  RUN_TEST(test_pack_roundtrip_within_two_metres);
+  RUN_TEST(test_pack_roundtrip);
   RUN_TEST(test_have_roundtrip);
   RUN_TEST(test_crc_catches_corruption);
   RUN_TEST(test_rejects_wrong_version_and_length);

@@ -40,11 +40,18 @@ class ProtocolTests(unittest.TestCase):
 
     def test_pack_becomes_a_relay_frame(self):
         f = p.decode(F["pack_two"])
-        self.assertEqual((f.type, [(e.src, e.seq, e.age_4s, e.batt_pc) for e in f.entries]), (p.PACK, [(102, 39, 5, 56), (103, 40, 0, 0xFF)]))
-        self.assertAlmostEqual(f.entries[0].lat1e7, 95100000, delta=100)
-        self.assertAlmostEqual(f.entries[1].lon1e7, 792300000, delta=100)
-        r = p.decode(p.as_relay(f))
+        self.assertEqual((f.type, [(e.src, e.seq, e.age_4s, e.batt_pc) for e in f.entries]), (p.PACK, [(102, f.seq - 1, 4, 5), (103, f.seq, 0, 0xFF)]))
+        self.assertAlmostEqual(f.entries[0].lat1e7, 95100000, delta=800)
+        self.assertAlmostEqual(f.entries[1].lon1e7, 792300000, delta=800)
+        (raw,) = p.as_relay(f)
+        r = p.decode(raw)
         self.assertEqual((r.type, r.src, r.seq, r.ts, r.flags, r.loc, r.entries), (p.RELAY, f.src, f.seq, f.ts, f.flags, f.loc, f.entries))
+
+    def test_seven_entries_become_two_relay_frames(self):
+        body = F["pack_two"][:-2]
+        seven = body[:27] + body[27:33] * 7
+        f = p.decode(seven + struct.pack("<H", p.crc16_ccitt(seven)))
+        self.assertEqual([len(p.decode(r).entries) for r in p.as_relay(f)], [6, 1])
 
     def test_decodes_sos_cancel_ack(self):
         s = p.decode(F["sos_hop1"])
@@ -107,18 +114,22 @@ class LogicTests(unittest.TestCase):
         self.assertFalse(g.beacon_due(1766220031.5))
         self.assertTrue(g.beacon_due(1766220060.9))
 
-    def test_says_whose_locations_of_the_last_30_s_it_has(self):
+    def test_says_whose_locations_of_the_last_cycle_it_has(self):
         g = GatewayLogic()
+        g.cycle = 2                                            # 60 s, two blocks
         block = 1766220030 // 30 & 0xFFFF
         g._note(12, block, True, 0)
         g._note(240, block, False, 0)                          # 240 % 232 = 8
         g._note(13, block - 1, True, 0)
+        g._note(14, block - 2, True, 0)                        # from the cycle before: a new one is due
+        g._note(15, 7, True, 0)                                # older firmware
         f = p.decode(g.make_have(1766220060.6))
         self.assertEqual((f.type, f.seq), (p.HAVE, block))
-        self.assertEqual([i for i in range(p.HAVE_BITS) if f.have[i // 8] >> (i % 8) & 1], [8, 12])
+        self.assertEqual([i for i in range(p.HAVE_BITS) if f.have[i // 8] >> (i % 8) & 1], [8, 12, 13])
 
     def test_boats_that_share_a_bit_must_both_have_come(self):
         g = GatewayLogic()
+        g.cycle = 2                                            # 60 s, two blocks
         block = 1766220030 // 30 & 0xFFFF
         g._note(12, block, True, 0)
         g._note(12 + p.HAVE_BITS, block - 2, True, 0)          # the same bit, sends every second block, and this one is missing
@@ -144,15 +155,18 @@ class LogicTests(unittest.TestCase):
         code = lambda now: p.decode(g.make_beacon(now, now + 0.3)).flags >> p.CYCLE_SHIFT
         for s in range(108):
             g._note(200 + s, 1, False, 0)
-        self.assertEqual(code(0), 1)
+        self.assertEqual(code(0), 2)                           # 60 s
         g._note(500, 1, False, 0)
-        self.assertEqual(code(30), 2)
+        self.assertEqual(code(30), 3)                          # 90 s
         for s in range(103):
             g._note(200 + s, 2, False, 500)
-        self.assertEqual(code(700), 2)                         # 103 left: still close to the edge
+        self.assertEqual(code(700), 3)                         # 103 left: still close to the edge
         for s in range(90):
             g._note(200 + s, 3, False, 1000)
-        self.assertEqual(code(1200), 1)
+        self.assertEqual(code(1200), 2)
+        for s in range(20):
+            g._note(200 + s, 4, False, 2000)
+        self.assertEqual(code(2010), 1)                        # 30 s
 
     def test_duplicate_not_uploaded_twice(self):
         g = GatewayLogic()
@@ -212,10 +226,10 @@ class ClockTests(unittest.TestCase):
             svc = self.service(wrong_by)
             for k in range(30):
                 src = 12 + 7 * k
-                at, cycle = p.home_slot_s(src, 1)
+                at, cycle = p.home_slot_s(src, 2)
                 began = 1766220000 + 60 * k + at + 0.1 + (k % 5) * 0.02
                 self.t = began + p.airtime_ms(p.POS_LEN) / 1000
-                svc.check_clock(dataclasses.replace(base, src=src, flags=1 << p.CYCLE_SHIFT, ts=int(began), hops=0))
+                svc.check_clock(dataclasses.replace(base, src=src, flags=2 << p.CYCLE_SHIFT, ts=int(began), hops=0))
             self.assertAlmostEqual(svc.clock_shift, -wrong_by, delta=0.1)
 
 

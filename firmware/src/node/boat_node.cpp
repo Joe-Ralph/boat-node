@@ -78,8 +78,9 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
   switch (f.hdr.type) {
     case PKT_BEACON: handle_beacon(f, len, snr_db, now_ms); break;
     case PKT_HAVE:
-      relays_.on_have(f.hdr.seq, f.have);
-      if (seq_seeded_ && f.hdr.seq == loc_seq_ && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
+      if (!cycle_code_of(f.hdr.flags) || cycle_code_of(f.hdr.flags) > CYCLE_CODE_MAX) break;
+      relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have);
+      if (seq_seeded_ && (uint16_t)(f.hdr.seq - loc_seq_) < cycle_blocks(cycle_code_of(f.hdr.flags)) && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
       break;
     case PKT_POS:    note_boat(f, len, snr_db, now_ms); handle_location(f, now_ms); break;
     case PKT_PACK:
@@ -184,6 +185,9 @@ void BoatNode::keep(const Frame& f, uint32_t now_ms) {
   if (!(f.hdr.flags & FLAG_JOURNEY) || (f.loc.lat1e7 == 0 && f.loc.lon1e7 == 0)) return;     // nothing to tell land, or no fix yet
   const uint8_t mine = rank(now_ms), theirs = rank_of(f);
   if ((f.hdr.flags & FLAG_RELAY_REQ) && mine < theirs) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms, 0, theirs == 1);
+  // Two boats one step out: land gets about a third of what the edge of its
+  // range sends, and our frame has room, while those of the boats in range are full.
+  else if ((f.hdr.flags & FLAG_RELAY_REQ) && mine == 2 && theirs == 2 && link_.heard_land(now_ms)) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms);
   else if (mine <= 1 && theirs <= 1) relays_.upsert(f.hdr.src, f.hdr.seq, f.loc, now_ms, 0, RELAY_MAX_COPIES);
 }
 
@@ -195,8 +199,8 @@ void BoatNode::handle_relay(const Frame& f, uint32_t now_ms) {
   for (uint8_t i = 0; i < f.n_entries; ++i) {
     const RelayEntry& e = f.entries[i];
     if (e.src == cfg_.src) {
-      // A neighbour is carrying our location to land: that's our receipt.
-      link_.on_relay_receipt(now_ms);
+      // A neighbour closer to land is carrying our location: that's our receipt.
+      if (rank_of(f) < rank(now_ms)) link_.on_relay_receipt(now_ms);
     } else if (take) {
       Location l;
       l.lat1e7 = e.lat1e7; l.lon1e7 = e.lon1e7; l.batt_pc = e.batt_pc;
@@ -288,6 +292,7 @@ bool BoatNode::plan_free_slot(uint32_t now_ms, uint32_t within_ms) {
     int64_t at = utc - utc % cyc + slot_start_ms(s);
     if (at <= utc) at += cyc;
     if (at - utc > (int64_t)within_ms) continue;
+    if (cycle_blocks(cycle_) == 1 && at / BLOCK_MS != utc / BLOCK_MS) continue;    // one location in each 30 s: they are numbered so
     next_slot_utc_ = at;
     next_extra_ = true;
     next_relay_ = false;
@@ -327,6 +332,13 @@ void BoatNode::location_timer(uint32_t now_ms) {
   if (late < -2 * (int64_t)cycle_ms(cycle_)) next_slot_utc_ = 0;      // the clock was set back: plan again
   if (late < (int64_t)SLOT_LEAD_MS) return;
 
+  // One location in each 30 s, as they are numbered by it: with a cycle that
+  // short, a boat that has just moved to a later slot waits for the next one.
+  if (cycle_blocks(cycle_) == 1 && have_time_ && seq_seeded_ && loc_sent_ && (uint16_t)(loc_seq_ - (uint16_t)(unix_now(now_ms) / 30)) <= 2) {
+    next_slot_utc_ += BLOCK_MS;
+    return;
+  }
+
   const bool extra = next_extra_;
   const uint32_t rest = cycle_ms(cycle_) * 3 / 4;
   if (late > (int64_t)SLOT_MS / 3 || hush_) {      // the radio was busy, or someone calls SOS: try once more later
@@ -348,7 +360,7 @@ void BoatNode::location_timer(uint32_t now_ms) {
 
   // More neighbours waiting than one frame holds: another frame in a slot no
   // boat uses, if there are plenty.
-  if (!extra && link_.strong(now_ms) && relays_.pending(now_ms) >= RELAY_SPARE_AT &&
+  if (!extra && cycle_blocks(cycle_) > 1 && link_.strong(now_ms) && relays_.pending(now_ms) >= RELAY_SPARE_AT &&
       map_.count_free(now_ms, cycle_) >= RELAY_SPARE_SLOTS && plan_free_slot(now_ms, rest)) {
     next_relay_ = true;
     return;
@@ -360,8 +372,10 @@ void BoatNode::location_timer(uint32_t now_ms) {
 // where it was instead of from 1, which others would take for old news.
 uint16_t BoatNode::next_loc_seq(uint32_t now_ms) {
   const uint16_t by_time = (uint16_t)(unix_now(now_ms) / 30);
-  if (have_time_ && (!seq_seeded_ || seq_newer(by_time, loc_seq_))) { loc_seq_ = by_time; seq_seeded_ = true; }
-  else ++loc_seq_;
+  // Far ahead of the time: the clock was wrong before.
+  if (have_time_ && (!seq_seeded_ || seq_newer(by_time, loc_seq_) || (uint16_t)(loc_seq_ - by_time) > 3)) { loc_seq_ = by_time; seq_seeded_ = true; }
+  else if (loc_sent_) ++loc_seq_;                       // the last one may never have got a free channel: then its number is still good
+  loc_sent_ = false;
   if (loc_seq_ == 0) loc_seq_ = 1;
   return loc_seq_;
 }
@@ -381,15 +395,17 @@ void BoatNode::send_location(uint32_t now_ms, uint32_t room_ms) {
 
   // Neighbours farther from land than us. More than one step out this only
   // works because boats closer in pick it up from us.
-  RelayEntry entries[RELAY_MAX_ENTRIES];
+  RelayEntry entries[PACK_MAX_ENTRIES];
+  static_assert(PACK_MAX_ENTRIES >= RELAY_SLOT_ENTRIES, "entries holds either");
   const uint16_t seq = next_loc_seq(now_ms);
   // A land that keeps to the slot clock also knows the short form.
   // Neighbours that don't fit it get every third frame, or this one if nobody else waits.
   bool pack = cycle_heard_ms_ && (own.lat1e7 != 0 || own.lon1e7 != 0);
   uint8_t n = 0;
   if (own.gw_hops <= 2) {
-    const bool others = relays_.needs_long_form(now_ms, own, seq);
-    if (pack && (!others || long_wait_ < 2)) n = relays_.pick(now_ms, entries, PACK_MAX_ENTRIES, &own, seq);
+    const Header h = header(PKT_PACK, seq, 0, now_ms);
+    const bool others = relays_.needs_long_form(now_ms, own, h);
+    if (pack && (!others || long_wait_ < 2)) n = relays_.pick(now_ms, entries, PACK_MAX_ENTRIES, &own, &h);
     if (n == 0) { pack = false; n = relays_.pick(now_ms, entries, RELAY_SLOT_ENTRIES); }
     long_wait_ = others && pack ? long_wait_ + 1 : 0;
   }
@@ -481,6 +497,6 @@ LedPattern BoatNode::led(uint32_t now_ms) const {
 }
 
 void BoatNode::tx_done() {
-  if (txq_.top_prio() == PRIO_LOCATION) { dropped_ = 0; relays_.sent(); }
+  if (txq_.top_prio() == PRIO_LOCATION) { dropped_ = 0; loc_sent_ = true; relays_.sent(); }
   txq_.pop();
 }

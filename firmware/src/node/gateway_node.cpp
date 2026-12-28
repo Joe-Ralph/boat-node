@@ -24,21 +24,15 @@ uint32_t GatewayNode::unix_now(uint32_t now_ms) const {
 }
 
 void GatewayNode::note(uint16_t src, uint16_t seq, bool direct, uint32_t now_ms) {
-  // Which locations of this block and the two before it have come. Older firmware counts its seqs from 1: not these.
-  // One ahead is a boat that sent twice in a block.
-  if (clock_.ok() && (uint16_t)((uint16_t)(clock_.utc(now_ms) / BLOCK_MS) + 1 - seq) <= 3) {
-    Have& h = have_[seq % 3];
-    if (h.seq != seq) { h = Have{}; h.seq = seq; }
-    h.bits[src % HAVE_BITS / 8] |= 1 << (src % HAVE_BITS % 8);
-  }
   Boat* b = nullptr;
   Boat* slot = nullptr;                    // a free row, else the one heard longest ago
   for (auto& x : boats_) {
     if (x.used && x.src == src) { b = &x; break; }
     if (!slot || (slot->used && (!x.used || (int32_t)(x.heard_ms - slot->heard_ms) < 0))) slot = &x;
   }
-  if (!b) { b = slot; *b = Boat{}; b->used = true; b->src = src; b->seq = seq; b->fresh = true; }
-  else if (seq_newer(seq, b->seq)) { b->seq = seq; b->fresh = true; }
+  if (!b) { b = slot; *b = Boat{}; b->used = true; b->src = src; b->seq = seq; b->fresh = true; b->seq_ms = now_ms; }
+  // Nothing newer for minutes: a boat that numbered from 1 until it knew the time.
+  else if (seq_newer(seq, b->seq) || (seq != b->seq && now_ms - b->seq_ms > 240000)) { b->seq = seq; b->fresh = true; b->seq_ms = now_ms; }
   b->heard_ms = now_ms;
   if (direct) { b->direct = true; b->direct_ms = now_ms; } else b->carried = true;
 }
@@ -148,16 +142,16 @@ void GatewayNode::send_beacon(uint32_t now_ms) {
 
   if (!clock_.ok()) return;
   h.type = PKT_HAVE; h.seq = (uint16_t)(clock_.utc(now_ms) / BLOCK_MS - 1);
-  const Have& last = have_[h.seq % 3];
-  const Have none;
-  Have say = last.seq == h.seq ? last : none;
-  // Two boats can share a bit: it has to be true of both. A boat sends in
-  // every 2nd, 4th or 8th block, so its last number tells if one is due.
-  if (last.seq == h.seq)
+  // Whose location of the last cycle is here? Two boats can share a bit: it has
+  // to be true of both. (Older firmware counts its seqs from 1: never here, and not waited for.)
+  uint8_t have[HAVE_BYTES] = {};
+  for (int missing = 0; missing < 2; ++missing)
     for (const auto& b : boats_) {
-      const uint16_t since = h.seq - b.seq;
-      if (b.used && since >= 1 && since <= 40 && since % (2u << (cycle_ - 1)) == 0) say.bits[b.src % HAVE_BITS / 8] &= ~(1 << (b.src % HAVE_BITS % 8));
+      const int16_t since = (int16_t)(h.seq - b.seq);
+      if (!b.used || since < -1 || since > 40 || (since >= cycle_blocks(cycle_)) != (missing == 1)) continue;
+      const uint8_t bit = 1 << (b.src % HAVE_BITS % 8);
+      if (missing) have[b.src % HAVE_BITS / 8] &= ~bit; else have[b.src % HAVE_BITS / 8] |= bit;
     }
-  const size_t m = encode_have(h, say.bits, out);
+  const size_t m = encode_have(h, have, out);
   txq_.push(PRIO_CONTROL, out, m);
 }

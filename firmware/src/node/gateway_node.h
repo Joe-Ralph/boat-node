@@ -19,7 +19,7 @@
 //   out. It says how long the fleet's send cycle is, and lists boats: those
 //   heard directly in turn, the longest unlisted first, then with room left
 //   those that arrived inside RELAY frames. A HAVE frame after it says whose
-//   locations of the last 30 s arrived at all.
+//   locations of the last cycle arrived at all.
 // - An SOS whose signature checks out gets a signed ACK straight away
 //   (and again, at most every 8 s, while copies of the call keep coming).
 
@@ -47,7 +47,7 @@ private:
   struct Boat {
     uint16_t src = 0, seq = 0;                // newest location
     bool     used = false, direct = false, carried = false, listed = false, fresh = false;
-    uint32_t heard_ms = 0, direct_ms = 0, listed_ms = 0;
+    uint32_t heard_ms = 0, direct_ms = 0, listed_ms = 0, seq_ms = 0;
   };
   static constexpr uint16_t BOATS_CAP = 300;
   Boat     boats_[BOATS_CAP];
@@ -65,8 +65,6 @@ private:
   uint32_t  next_beacon_ms_ = 0;      // without a clock
   int64_t   last_block_ = -1;         // the 30 s block the last beacon went out in
   SlotClock clock_;
-  struct Have { uint16_t seq = 0; uint8_t bits[HAVE_BYTES] = {}; };
-  Have      have_[3];                 // for this block and the two before it, by seq % 3
   KeyLookup keys_ = nullptr;
   FrameSink sink_ = nullptr;
   void*     ctx_ = nullptr;

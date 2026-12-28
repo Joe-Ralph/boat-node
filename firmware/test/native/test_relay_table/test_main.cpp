@@ -93,7 +93,7 @@ void test_boat_land_has_waited_for_goes_first() {
   TEST_ASSERT_EQUAL(6, e[0].src);
 }
 
-// Land says what it has of one 30 s block: that ends rows, and what it lacks is wanted again.
+// Land says what it has of the last cycle, here two blocks of 30 s: that ends rows, and what it lacks is wanted again.
 void test_land_says_what_it_has() {
   RelayTable t;
   RelayEntry e[6];
@@ -101,17 +101,31 @@ void test_land_says_what_it_has() {
   t.upsert(6, 100, at(1), 1000);
   t.upsert(7, 100, at(1), 2000, 0, RELAY_MAX_COPIES);     // near land, only in case
   t.upsert(8, 101, at(1), 3000);
+  t.upsert(9, 99, at(1), 500);
   t.pick(4000, e, 6);
   t.sent();
   t.on_overheard(6, 100, 5000, 4000);                     // 6 was carried twice and still didn't arrive
   uint8_t bits[HAVE_BYTES] = {};
   bits[0] = 1 << 5;
-  t.on_have(100, bits);
+  bits[1] = 1 << 1;
+  t.on_have(100, 2, bits);
   TEST_ASSERT_EQUAL(2, t.pending(6000));
   TEST_ASSERT_EQUAL(3, t.pick(6000, e, 6));
   t.sent();
   TEST_ASSERT_EQUAL(8, e[2].src);                         // not asked about: its second copy goes last
   TEST_ASSERT_TRUE(e[0].src + e[1].src == 13);
+}
+
+// It sent twice within one cycle. "Land has one of this cycle" may mean the first.
+void test_second_location_of_a_cycle_is_not_taken_for_the_first() {
+  RelayTable t;
+  t.upsert(5, 100, at(1), 0);
+  t.upsert(5, 101, at(1), 30000);
+  t.upsert(6, 101, at(1), 30000);
+  uint8_t bits[HAVE_BYTES] = {};
+  bits[0] = 1 << 5 | 1 << 6;
+  t.on_have(101, 2, bits);
+  TEST_ASSERT_EQUAL(1, t.pending(31000));
 }
 
 void test_overheard_older_keeps_ours() {
@@ -190,6 +204,7 @@ int main(int, char**) {
   RUN_TEST(test_boat_land_has_waited_for_goes_first);
   RUN_TEST(test_land_says_what_it_has);
   RUN_TEST(test_overheard_older_keeps_ours);
+  RUN_TEST(test_second_location_of_a_cycle_is_not_taken_for_the_first);
   RUN_TEST(test_carried_twice_then_done);
   RUN_TEST(test_stale_rows_expire);
   RUN_TEST(test_a_frame_that_never_went_out_carried_nothing);

@@ -83,14 +83,24 @@ size_t encode_relay(const Header& h, const Location& own,
 }
 
 namespace {
-constexpr int32_t PACK_UNIT = 200;                          // 1e-7 deg
+constexpr int32_t PACK_UNIT = 1600;                         // 1e-7 deg
 int32_t pack_steps(int32_t d) { return (d + (d < 0 ? -PACK_UNIT / 2 : PACK_UNIT / 2)) / PACK_UNIT; }
+// Seconds from the start of the 30 s that e.seq names to when e was made, going by its age when we send at ts.
+int32_t second_in_block(uint32_t ts, const RelayEntry& e) {
+  const uint32_t made = ts - 4u * e.age_4s;
+  const int16_t blocks = (int16_t)((uint16_t)(made / 30) - e.seq);
+  return blocks * 30 + (int32_t)(made % 30);
+}
+int32_t sign12(uint32_t v) { return (int32_t)(v << 20) >> 20; }
+uint8_t batt_steps(uint8_t pc) { return pc == BATT_UNKNOWN ? 15 : pc / 7 > 14 ? 14 : pc / 7; }
 }  // namespace
 
-bool fits_pack(const Location& own, uint16_t seq, const RelayEntry& e) {
-  if ((own.lat1e7 == 0 && own.lon1e7 == 0) || (uint16_t)(seq - e.seq) > 15) return false;
+bool fits_pack(const Header& h, const Location& own, const RelayEntry& e) {
+  if ((own.lat1e7 == 0 && own.lon1e7 == 0) || h.ts == 0 || (uint16_t)(h.seq - e.seq) > 15) return false;
+  const int32_t s = second_in_block(h.ts, e);
+  if (s < -8 || s > 38) return false;                       // its number doesn't follow the time: an older boat
   const int64_t dlat = (int64_t)e.lat1e7 - own.lat1e7, dlon = (int64_t)e.lon1e7 - own.lon1e7;
-  const int64_t most = 32767LL * PACK_UNIT;
+  const int64_t most = 2047LL * PACK_UNIT;
   return dlat <= most && dlat >= -most && dlon <= most && dlon >= -most;
 }
 
@@ -99,15 +109,16 @@ size_t encode_pack(const Header& h, const Location& own,
   if (n > PACK_MAX_ENTRIES) n = PACK_MAX_ENTRIES;
   W w{out};
   put_header(w, h, PKT_PACK);
-  put_loc(w, own);
-  w.u8(n);
+  w.i32(own.lat1e7); w.i32(own.lon1e7); w.u16(own.spd_cms); w.u16(own.hdg_cdeg);
+  w.u8((uint8_t)(batt_steps(own.batt_pc) << 4) | (own.gw_hops < 15 ? own.gw_hops : 15));
   for (uint8_t i = 0; i < n; ++i) {
-    const uint8_t batt = e[i].batt_pc == BATT_UNKNOWN ? 15 : e[i].batt_pc / 7 > 14 ? 14 : e[i].batt_pc / 7;
+    const uint32_t dlat = (uint32_t)pack_steps(e[i].lat1e7 - own.lat1e7) & 0xFFF, dlon = (uint32_t)pack_steps(e[i].lon1e7 - own.lon1e7) & 0xFFF;
+    int32_t s = second_in_block(h.ts, e[i]);
+    s = s < 0 ? 0 : s > 29 ? 29 : s;
+    const bool low = e[i].batt_pc < LOW_BATT_THRESHOLD_PC;
     w.u16(e[i].src);
-    w.u16((uint16_t)(int16_t)pack_steps(e[i].lat1e7 - own.lat1e7));
-    w.u16((uint16_t)(int16_t)pack_steps(e[i].lon1e7 - own.lon1e7));
-    w.u8(e[i].age_4s);
-    w.u8((uint8_t)((uint16_t)(h.seq - e[i].seq) & 15) | (uint8_t)(batt << 4));
+    w.u8((uint8_t)dlat); w.u8((uint8_t)(dlat >> 8 | dlon << 4)); w.u8((uint8_t)(dlon >> 4));
+    w.u8((uint8_t)(((uint16_t)(h.seq - e[i].seq) & 15) | (s / 4) << 4 | (low ? 0x80 : 0)));
   }
   return finish_crc(w);
 }
@@ -176,12 +187,9 @@ DecodeResult decode(const uint8_t* buf, size_t len, Frame* f) {
       if (n > RELAY_MAX_ENTRIES || len != RELAY_LEN(n)) return DecBadLength;
       break;
     }
-    case PKT_PACK: {
-      if (len < PACK_LEN(0)) return DecBadLength;
-      const uint8_t n = buf[HDR_LEN + LOC_BODY_LEN];
-      if (n > PACK_MAX_ENTRIES || len != PACK_LEN(n)) return DecBadLength;
+    case PKT_PACK:
+      if (len < PACK_LEN(0) || len > PACK_LEN(PACK_MAX_ENTRIES) || (len - PACK_LEN(0)) % 6 != 0) return DecBadLength;
       break;
-    }
     case PKT_BEACON: {
       if (len < BEACON_LEN(0)) return DecBadLength;
       const unsigned n = (unsigned)buf[HDR_LEN] + buf[HDR_LEN + 1];      // not 8 bits: 250 + 10 must not pass as 4
@@ -218,20 +226,27 @@ DecodeResult decode(const uint8_t* buf, size_t len, Frame* f) {
         e.age_4s = r.u8(); e.batt_pc = r.u8();
       }
       break;
-    case PKT_PACK:
-      f->loc = get_loc(r);
-      f->n_entries = r.u8();
+    case PKT_PACK: {
+      f->loc.lat1e7 = r.i32(); f->loc.lon1e7 = r.i32(); f->loc.spd_cms = r.u16(); f->loc.hdg_cdeg = r.u16();
+      const uint8_t y = r.u8();
+      f->loc.batt_pc = (y >> 4) == 15 ? BATT_UNKNOWN : (y >> 4) * 7;
+      f->loc.gw_hops = (y & 15) == 15 ? 0xFF : y & 15;
+      f->n_entries = (uint8_t)((len - PACK_LEN(0)) / 6);
       for (uint8_t i = 0; i < f->n_entries; ++i) {
         RelayEntry& e = f->entries[i];
         e.src = r.u16();
-        e.lat1e7 = f->loc.lat1e7 + (int16_t)r.u16() * PACK_UNIT;
-        e.lon1e7 = f->loc.lon1e7 + (int16_t)r.u16() * PACK_UNIT;
-        e.age_4s = r.u8();
+        const uint32_t d0 = r.u8(), d1 = r.u8(), d2 = r.u8();
+        e.lat1e7 = f->loc.lat1e7 + sign12(d0 | (d1 & 15) << 8) * PACK_UNIT;
+        e.lon1e7 = f->loc.lon1e7 + sign12(d1 >> 4 | d2 << 4) * PACK_UNIT;
         const uint8_t x = r.u8();
         e.seq = f->hdr.seq - (x & 15);
-        e.batt_pc = (x >> 4) == 15 ? BATT_UNKNOWN : (x >> 4) * 7;
+        // How long before the frame's time was that?
+        const int32_t age = ((int16_t)((uint16_t)(f->hdr.ts / 30) - e.seq)) * 30 + (int32_t)(f->hdr.ts % 30) - ((x >> 4 & 7) * 4 + 1);
+        e.age_4s = (uint8_t)(age <= 0 ? 0 : age / 4 > 255 ? 255 : age / 4);
+        e.batt_pc = x & 0x80 ? LOW_BATT_THRESHOLD_PC / 2 : BATT_UNKNOWN;
       }
       break;
+    }
     case PKT_BEACON:
       f->n_direct = r.u8(); f->n_relayed = r.u8();
       for (uint8_t i = 0; i < f->n_direct + f->n_relayed; ++i) {

@@ -41,6 +41,9 @@ public:
   // A clear beacon was heard recently (land may or may not hear us yet).
   bool beacon_ok(uint32_t now_ms) const;
 
+  // Any beacon at all lately: land may well hear some of what we send.
+  bool heard_land(uint32_t now_ms) const { return heard_any_ && now_ms - last_any_beacon_ms_ <= LISTED_WINDOW_MS; }
+
   // Land listed us, but not lately: time to be heard again.
   bool listing_old(uint32_t now_ms) const { return listed_ && now_ms - last_listed_ms_ > LISTED_WINDOW_MS / 2; }
 
@@ -54,6 +57,8 @@ private:
   uint32_t last_good_beacon_ms_ = 0;
   bool     have_good_beacon_    = false;
   float    snr_avg_             = 0;
+  uint32_t last_any_beacon_ms_  = 0;
+  bool     heard_any_           = false;
   uint32_t last_listed_ms_      = 0;
   bool     listed_              = false;
   uint32_t last_receipt_ms_     = 0;

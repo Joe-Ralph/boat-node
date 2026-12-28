@@ -290,6 +290,39 @@ void test_endless_calls_do_not_silence_locations() {
   TEST_ASSERT_TRUE(own >= 7);                          // 10 in 20 min with the 120 s cycle
 }
 
+// At one location every 30 s each keeps the number of its own 30 s, also when a slot was missed or listened in.
+void test_numbers_keep_to_the_time() {
+  BoatNode b;
+  BoatConfig c; c.src = 7;
+  b.begin(c, 0);
+  b.set_journey(true);
+  uint8_t buf[MAX_FRAME_LEN];
+  Header h; h.type = PKT_BEACON; h.src = GW_SRC; h.ts = 1766220000; h.ttl = 1; h.flags = cycle_flags(1);
+  b.on_rx(buf, encode_beacon(h, nullptr, 0, nullptr, 0, buf), 5.0f, 100);
+  int sent = 0, wrong = 0;
+  for (uint32_t t = 0; t < 60 * 60000; t += 10) {
+    if (t % 1000 == 0) b.set_unix_time(1766220000 + t / 1000, t);
+    if (t % 30000 == 14000) {                            // a neighbour in range that never carries us: we try other slots
+      Header n; n.type = PKT_POS; n.src = 30; n.seq = (uint16_t)((1766220000 + t / 1000) / 30); n.ts = 1766220000 + t / 1000;
+      n.flags = FLAG_IN_RANGE | FLAG_JOURNEY | cycle_flags(1);
+      Location l; l.lat1e7 = 95000000; l.lon1e7 = 792000000; l.gw_hops = 0;
+      uint8_t f[MAX_FRAME_LEN];
+      b.on_rx(f, encode_pos(n, l, f), 5.0f, t);
+    }
+    b.tick(t);
+    if (b.peek_tx(buf, t) && t % 7000 > 1500) {          // now and then the channel is busy for 1.5 s
+      Frame f;
+      decode(buf, POS_LEN, &f);
+      wrong += f.hdr.seq != (uint16_t)((1766220000 + t / 1000) / 30);
+      ++sent;
+      b.tx_done();
+    }
+  }
+  TEST_ASSERT_EQUAL(0, wrong);
+  TEST_ASSERT_TRUE(sent >= 90);
+  TEST_ASSERT_TRUE(b.stats().slot_moves >= 5);
+}
+
 // A clock that was a day ahead and is put right: go on at once, not tomorrow.
 void test_clock_set_back() {
   BoatNode b;
@@ -297,13 +330,15 @@ void test_clock_set_back() {
   b.begin(c, 0);
   b.set_journey(true);
   uint8_t buf[MAX_FRAME_LEN];
+  Header h; h.type = PKT_BEACON; h.src = GW_SRC; h.ts = 1766220000; h.ttl = 1; h.flags = cycle_flags(1);
+  b.on_rx(buf, encode_beacon(h, nullptr, 0, nullptr, 0, buf), 5.0f, 0);
   int own = 0;
   for (uint32_t t = 0; t < 15 * 60000; t += 10) {
-    if (t % 1000 == 0) b.set_unix_time(1766220000 + t / 1000 + (t < 5000 ? 86400 : 0), t);
+    if (t % 1000 == 0) b.set_unix_time(1766220000 + t / 1000 + (t < 60000 ? 86400 : 0), t);
     b.tick(t);
     if (b.peek_tx(buf, t)) { ++own; b.tx_done(); }
   }
-  TEST_ASSERT_TRUE(own >= 7);
+  TEST_ASSERT_TRUE(own >= 26);
 }
 
 // Land's frames count only from land's own address.
@@ -348,9 +383,9 @@ void test_airtime_budget_eight_boats() {
   for (int i = 0; i < 4; ++i) s.both(i, GW, true);
   for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) if (i != j) s.link[i][j] = true;
   s.run_s(30 * 60);
-  // one location per boat a minute, a few more for neighbours that waited, and two frames from land every 30 s
-  TEST_ASSERT_TRUE(s.airtime_frames <= 8 * 33 + 122);
-  TEST_ASSERT_TRUE(s.airtime_frames >= 8 * 28 + 118);
+  // one location per boat and two frames from land every 30 s
+  TEST_ASSERT_TRUE(s.airtime_frames <= 8 * 61 + 124);
+  TEST_ASSERT_TRUE(s.airtime_frames >= 8 * 57 + 118);
   for (int i = 4; i < 8; ++i) TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(i)));
 }
 
@@ -444,6 +479,7 @@ int main(int, char**) {
   RUN_TEST(test_repeats_every_call_of_a_boat_without_time);
   RUN_TEST(test_endless_calls_do_not_silence_locations);
   RUN_TEST(test_clock_set_back);
+  RUN_TEST(test_numbers_keep_to_the_time);
   RUN_TEST(test_a_boat_cannot_speak_for_land);
   RUN_TEST(test_two_carriers_share_the_work);
   RUN_TEST(test_airtime_budget_eight_boats);

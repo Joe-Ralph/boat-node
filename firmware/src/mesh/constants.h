@@ -32,7 +32,7 @@ enum PktType : uint8_t {
   PKT_RELAY  = 0x05,   // in-range boat: own location + neighbours' locations
   PKT_BEACON = 0x06,   // land gateway: "I'm here" + what it received
   PKT_HAVE   = 0x07,   // land gateway: whose locations of the last 30 s it has (older boats ignore it)
-  PKT_PACK   = 0x08,   // RELAY with entries of 8 bytes in place of 14 (older boats ignore it)
+  PKT_PACK   = 0x09,   // RELAY with entries of 6 bytes in place of 14 (older boats ignore it)
 };
 
 // Header flags byte
@@ -41,9 +41,9 @@ constexpr uint8_t  FLAG_RELAY_REQ         = 0x02;   // "please pass this on"
 constexpr uint8_t  FLAG_JOURNEY           = 0x04;   // own location may be tracked
 constexpr uint8_t  FLAG_GPS_FIX           = 0x08;
 constexpr uint8_t  FLAG_LOW_BATT          = 0x10;
-// Bits 5-6: how long the fleet's send cycle is (see "Slots"). 0 = not said (older firmware).
+// Bits 5-7: how long the fleet's send cycle is (see "Slots"). 0 = not said (older firmware).
 constexpr uint8_t  FLAG_CYCLE_SHIFT       = 5;
-constexpr uint8_t  FLAG_CYCLE_MASK        = 0x60;
+constexpr uint8_t  FLAG_CYCLE_MASK        = 0xE0;
 
 // Address space
 constexpr uint16_t ADDR_BROADCAST         = 0xFFFF;
@@ -71,7 +71,7 @@ constexpr uint8_t  DEDUP_CACHE_SIZE       = 64;
 constexpr uint8_t  NEARBY_CACHE_SIZE      = 96;     // neighbours a boat can carry for
 constexpr uint8_t  RELAY_MAX_ENTRIES      = 6;      // neighbours per RELAY frame on the wire (older firmware sends 6)
 constexpr uint8_t  RELAY_SLOT_ENTRIES     = 3;      // of them, what fits in one slot (73 B, 431 ms)
-constexpr uint8_t  PACK_MAX_ENTRIES       = 5;      // neighbours per PACK frame, one slot (71 B, 410 ms)
+constexpr uint8_t  PACK_MAX_ENTRIES       = 7;      // neighbours per PACK frame, one slot (71 B, 410 ms)
 constexpr uint8_t  BEACON_MAX_ACKS        = 8;      // direct + relayed acks per beacon
 constexpr uint16_t HAVE_BITS              = 232;    // one per boat: its mesh id modulo this
 constexpr uint8_t  MAX_FRAME_LEN          = 128;
@@ -108,8 +108,8 @@ constexpr uint16_t LBT_BACKOFF_MAX_MS     = 400;
 // Time is GPS time cut into 30 s blocks. A block starts with land's window
 // (beacon, the locations it has, a repeated SOS answer) and holds 57 boat
 // slots of 0.5 s after it.
-// A cycle is 2, 4 or 8 blocks; land picks the length by how many boats it
-// knows (up to 108 boats: a location every 60 s) and says so in the flag bits,
+// A cycle is 1 to 8 blocks; land picks the length by how many boats it knows
+// (up to 54 boats: a location every 30 s, 108: 60 s) and says so in the flag bits,
 // which boats pass on. A boat's slot is its mesh id modulo the slots in a
 // cycle, unless another boat turns out to use that one. SOS, its answers and
 // cancels never wait for a slot.
@@ -120,10 +120,10 @@ constexpr uint32_t BEACON_AT_MS           = 300;    // into the window, so boats
 constexpr uint32_t SLOT_MS                = 500;
 constexpr uint32_t SLOT_LEAD_MS           = 20;
 constexpr uint16_t SLOTS_PER_BLOCK        = (BLOCK_MS - LAND_WINDOW_MS) / SLOT_MS;   // 57
-constexpr uint8_t  CYCLE_CODE_DEFAULT     = 2;      // until land or a neighbour has said
-constexpr uint8_t  CYCLE_CODE_MAX         = 3;
-constexpr uint16_t CYCLE_BOATS_SHORT      = 108;    // up to this many boats: 60 s
-constexpr uint16_t CYCLE_BOATS_MID        = 216;    // up to this many: 120 s, more: 240 s
+constexpr uint8_t  CYCLE_CODE_MAX         = 6;
+constexpr uint8_t  CYCLE_BLOCKS[CYCLE_CODE_MAX + 1] = {0, 1, 2, 3, 4, 6, 8};   // by code: 30, 60, 90, 120, 180, 240 s
+constexpr uint8_t  CYCLE_CODE_DEFAULT     = 4;      // until land or a neighbour has said
+constexpr uint16_t BOATS_PER_BLOCK        = 54;     // up to so many boats for each block of the cycle; 3 slots stay free
 constexpr uint32_t SOS_HUSH_MS            = 2500;   // locations wait this long after a new SOS is heard
 constexpr uint32_t SOS_HUSH_EVERY_MS      = 10000;  // but not more often than this
 

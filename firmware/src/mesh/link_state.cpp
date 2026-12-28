@@ -1,6 +1,7 @@
 #include "mesh/link_state.h"
 
 void LinkState::on_beacon(uint32_t now_ms, float snr_db, bool direct, bool direct_self, bool relayed_self) {
+  if (direct) { last_any_beacon_ms_ = now_ms; heard_any_ = true; }
   if (direct && snr_db >= BEACON_SNR_MIN_DB) {
     snr_avg_ = beacon_ok(now_ms) ? (snr_avg_ + snr_db) / 2 : snr_db;
     last_good_beacon_ms_ = now_ms;

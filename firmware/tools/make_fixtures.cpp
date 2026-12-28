@@ -59,8 +59,9 @@ int main() {
   emit("have", b, encode_have(h, bits, b));
 
   e[1].lat1e7 = 94900000; e[1].lon1e7 = 792300000; e[1].seq = 40;
-  h = Header{}; h.type = PKT_PACK; h.src = 100; h.seq = 41; h.ts = 1766220010; h.flags = FLAG_IN_RANGE | FLAG_JOURNEY | FLAG_GPS_FIX;
-  e[0].seq = 39;
+  h = Header{}; h.type = PKT_PACK; h.src = 100; h.ts = 1766220010; h.seq = (uint16_t)(h.ts / 30); h.flags = FLAG_IN_RANGE | FLAG_JOURNEY | FLAG_GPS_FIX;
+  e[0].seq = h.seq - 1; e[0].batt_pc = 7;               // made 20 s before
+  e[1].seq = h.seq;
   emit("pack_two", b, encode_pack(h, own, e, 2, b), true);
 
   printf("  }\n}\n");
