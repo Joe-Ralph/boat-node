@@ -44,9 +44,10 @@ class GatewayLogic:
         self._told = 0               # the longest cycle boats named: after a restart land doesn't know all boats yet
         self._first_at: float | None = None
         self._boats: dict[int, _Boat] = {}
+        self.sos_ttl: dict[int, int] = {}         # how many repeats each caller's last SOS was allowed,
+        self._sos_ts: dict[int, int] = {}         # and the time in the last one that went to the backend
         self._seen: "OrderedDict[tuple[int, int, int], None]" = OrderedDict()
-        self._sos_forwarded: dict[tuple[int, int], tuple[float, int]] = {}
-        self.sos_ttl: dict[int, int] = {}         # how many repeats each caller's last SOS was allowed
+        self._sos_forwarded: dict[tuple[int, int], float] = {}
         self.stats = {"rx": 0, "rx_bad": 0, "rx_dup": 0, "beacons": 0}
 
     # ------------------------------------------------------------------ receive
@@ -81,8 +82,10 @@ class GatewayLogic:
         if f.type == p.SOS:
             self.sos_ttl[f.src] = f.ttl
             last = self._sos_forwarded.get((f.src, f.seq))
-            if last is None or now - last[0] >= (SOS_SAME_CALL_S if last[1] == f.ts != 0 else SOS_REFORWARD_S):
-                self._sos_forwarded[(f.src, f.seq)] = (now, f.ts)
+            same = f.ts != 0 and self._sos_ts.get(f.src) == f.ts
+            if last is None or now - last >= (SOS_SAME_CALL_S if same else SOS_REFORWARD_S):
+                self._sos_forwarded[(f.src, f.seq)] = now
+                self._sos_ts[f.src] = f.ts
                 if len(self._sos_forwarded) > 64:
                     self._sos_forwarded.pop(next(iter(self._sos_forwarded)))
                 return f, True
