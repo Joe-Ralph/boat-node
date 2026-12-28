@@ -19,8 +19,13 @@ enum DecodeResult : uint8_t {
 size_t encode_pos(const Header& h, const Location& loc, uint8_t* out);
 size_t encode_relay(const Header& h, const Location& own,
                     const RelayEntry* entries, uint8_t n, uint8_t* out);
+// Can this entry go into a PACK frame of a boat at `own` with sequence number seq?
+bool   fits_pack(const Location& own, uint16_t seq, const RelayEntry& e);
+size_t encode_pack(const Header& h, const Location& own,
+                   const RelayEntry* entries, uint8_t n, uint8_t* out);
 size_t encode_beacon(const Header& h, const AckRef* direct, uint8_t n_direct,
                      const AckRef* relayed, uint8_t n_relayed, uint8_t* out);
+size_t encode_have(const Header& h, const uint8_t bits[HAVE_BYTES], uint8_t* out);
 size_t encode_sos(const uint8_t key[16], const Header& h, const Location& loc,
                   uint8_t reason, uint16_t trigger_user, uint8_t* out);
 size_t encode_ack(const uint8_t key[16], const Header& h, uint16_t ack_src,

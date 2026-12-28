@@ -51,7 +51,17 @@ int main() {
 
   AckRef d[1] = {{100, 41}}; AckRef r[2] = {{102, 11}, {103, 3}};
   h = Header{}; h.type = PKT_BEACON; h.src = 0xFFF0; h.seq = 12; h.ts = 1766220040; h.ttl = 1;
-  emit("beacon", b, encode_beacon(h, d, 1, r, 2, b), true);
+  emit("beacon", b, encode_beacon(h, d, 1, r, 2, b));
+
+  uint8_t bits[HAVE_BYTES] = {};
+  bits[1] = 0x11;                                          // boats 8 (or 240) and 12
+  h = Header{}; h.type = PKT_HAVE; h.src = 0xFFF0; h.seq = (uint16_t)(1766220030 / 30); h.ts = 1766220060; h.flags = 1 << FLAG_CYCLE_SHIFT; h.ttl = 1;
+  emit("have", b, encode_have(h, bits, b));
+
+  e[1].lat1e7 = 94900000; e[1].lon1e7 = 792300000; e[1].seq = 40;
+  h = Header{}; h.type = PKT_PACK; h.src = 100; h.seq = 41; h.ts = 1766220010; h.flags = FLAG_IN_RANGE | FLAG_JOURNEY | FLAG_GPS_FIX;
+  e[0].seq = 39;
+  emit("pack_two", b, encode_pack(h, own, e, 2, b), true);
 
   printf("  }\n}\n");
 }

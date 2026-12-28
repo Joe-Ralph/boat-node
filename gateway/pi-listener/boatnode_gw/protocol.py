@@ -13,14 +13,42 @@ from dataclasses import dataclass, field
 MAGIC = 0xBA
 VER = 0x03
 
-POS, SOS, ACK, CANCEL, RELAY, BEACON = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06
-TYPE_NAMES = {POS: "pos", SOS: "sos", ACK: "ack", CANCEL: "cancel", RELAY: "relay", BEACON: "beacon"}
+POS, SOS, ACK, CANCEL, RELAY, BEACON, HAVE, PACK = 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08
+TYPE_NAMES = {POS: "pos", SOS: "sos", ACK: "ack", CANCEL: "cancel", RELAY: "relay", BEACON: "beacon", HAVE: "have", PACK: "pack"}
 
 FLAG_IN_RANGE = 0x01
 FLAG_RELAY_REQ = 0x02
 FLAG_JOURNEY = 0x04
 FLAG_GPS_FIX = 0x08
 FLAG_LOW_BATT = 0x10
+CYCLE_SHIFT = 5                      # bits 5-6: length of the fleet's send cycle, 1 = 60 s, 2 = 120 s, 3 = 240 s
+
+# The slot clock (firmware/src/mesh/constants.h, "Slots"): UTC in 30 s blocks. Each begins with land's window.
+BLOCK_S = 30.0
+LAND_WINDOW_S = 1.5
+BEACON_AT_S = 0.3
+SLOT_S = 0.5
+SLOTS_PER_BLOCK = 57
+CYCLE_BOATS = (108, 216)             # up to this many boats: cycle 1, cycle 2; more: cycle 3
+
+
+def cycle_for(boats: int, now: int) -> int:
+    """The cycle code for this many boats. `now` keeps it from flapping at the edges."""
+    c = 1 if boats <= CYCLE_BOATS[0] else 2 if boats <= CYCLE_BOATS[1] else 3
+    if c < now and boats > CYCLE_BOATS[now - 2] * 0.9:
+        c = now
+    return c
+
+
+def cycle_code(flags: int) -> int:
+    return flags >> CYCLE_SHIFT & 3
+
+
+def home_slot_s(src: int, code: int) -> tuple[float, float]:
+    """(where in its cycle a boat's own slot starts, length of the cycle), unless a clash made it move."""
+    slot = src % (SLOTS_PER_BLOCK * 2 << code - 1)
+    return slot // SLOTS_PER_BLOCK * BLOCK_S + LAND_WINDOW_S + slot % SLOTS_PER_BLOCK * SLOT_S, BLOCK_S * (2 << code - 1)
+
 
 HDR_LEN = 14
 LOC_LEN = 14
@@ -30,7 +58,11 @@ SOS_LEN = HDR_LEN + 16 + 4 + 2
 ACK_LEN = HDR_LEN + 5 + 4 + 2
 CANCEL_LEN = HDR_LEN + 4 + 4 + 2
 RELAY_MAX = 6
+PACK_MAX = 5
+PACK_UNIT = 200                      # 1e-7 deg
 BEACON_MAX_ACKS = 8
+HAVE_BITS = 232
+HAVE_LEN = HDR_LEN + HAVE_BITS // 8 + 2
 TTL_MAX = 6
 MAX_FRAME = 128
 GATEWAY_MIN = 0xFFF0
@@ -105,6 +137,7 @@ class Frame:
     ack_src: int = 0
     ack_seq: int = 0
     status: int = 0
+    have: bytes = b""
 
     @property
     def type_name(self) -> str:
@@ -126,6 +159,8 @@ def _expected_len(buf: bytes) -> int:
         return ACK_LEN
     if t == CANCEL:
         return CANCEL_LEN
+    if t == HAVE:
+        return HAVE_LEN
     if t == RELAY:
         if len(buf) < relay_len(0):
             raise DecodeError("too short for relay")
@@ -133,6 +168,10 @@ def _expected_len(buf: bytes) -> int:
         if n > RELAY_MAX:
             raise DecodeError("too many relay entries")
         return relay_len(n)
+    if t == PACK:
+        if len(buf) < HDR_LEN + LOC_LEN + 3 or buf[HDR_LEN + LOC_LEN] > PACK_MAX:
+            raise DecodeError("bad pack")
+        return HDR_LEN + LOC_LEN + 3 + 8 * buf[HDR_LEN + LOC_LEN]
     if t == BEACON:
         if len(buf) < beacon_len(0):
             raise DecodeError("too short for beacon")
@@ -161,9 +200,14 @@ def decode(buf: bytes) -> Frame:
         raise DecodeError("bad hops/ttl")
     f = Frame(type=t, flags=flags, src=src, seq=seq, ts=ts, hops=hops, ttl=ttl, raw=buf)
     o = HDR_LEN
-    if t in (POS, RELAY):
+    if t in (POS, RELAY, PACK):
         f.loc = Location(*_LOC.unpack_from(buf, o))
         o += LOC_LEN
+        if t == PACK:
+            for k in range(buf[o]):
+                s, dlat, dlon, age, x = struct.unpack_from("<HhhBB", buf, o + 1 + 8 * k)
+                f.entries.append(RelayEntry(s, (seq - (x & 15)) & 0xFFFF, f.loc.lat1e7 + dlat * PACK_UNIT, f.loc.lon1e7 + dlon * PACK_UNIT,
+                                            age, 0xFF if x >> 4 == 15 else (x >> 4) * 7))
         if t == RELAY:
             n = buf[o]
             o += 1
@@ -177,6 +221,8 @@ def decode(buf: bytes) -> Frame:
             pair = struct.unpack_from("<HH", buf, o)
             o += 4
             (f.acks_direct if i < nd else f.acks_relayed).append(pair)
+    elif t == HAVE:
+        f.have = buf[o:-2]
     elif t == SOS:
         lat, lon, spd, hdg, batt, reason, user = struct.unpack_from("<iiHHBBH", buf, o)
         f.loc = Location(lat, lon, spd, hdg, batt, 0xFF)
@@ -189,15 +235,34 @@ def decode(buf: bytes) -> Frame:
 
 
 def encode_beacon(src: int, seq: int, ts: int, direct: list[tuple[int, int]],
-                  relayed: list[tuple[int, int]]) -> bytes:
+                  relayed: list[tuple[int, int]], flags: int = 0) -> bytes:
     direct = direct[:BEACON_MAX_ACKS]
     relayed = relayed[: BEACON_MAX_ACKS - len(direct)]
-    body = bytearray(_HDR.pack(MAGIC, VER, BEACON, 0, src, seq & 0xFFFF, ts & 0xFFFFFFFF, 0, 1))
+    body = bytearray(_HDR.pack(MAGIC, VER, BEACON, flags, src, seq & 0xFFFF, ts & 0xFFFFFFFF, 0, 1))
     body += bytes([len(direct), len(relayed)])
     for s, q in direct + relayed:
         body += struct.pack("<HH", s, q)
     body += struct.pack("<H", crc16_ccitt(bytes(body)))
     return bytes(body)
+
+
+def encode_have(src: int, seq: int, ts: int, boats: set[int], flags: int = 0) -> bytes:
+    """Whose locations with this seq (a 30 s block of time) land has. Boats carry again what is missing."""
+    bits = bytearray(HAVE_BITS // 8)
+    for b in boats:
+        bits[b % HAVE_BITS // 8] |= 1 << (b % HAVE_BITS % 8)
+    body = _HDR.pack(MAGIC, VER, HAVE, flags, src, seq & 0xFFFF, ts & 0xFFFFFFFF, 0, 1) + bytes(bits)
+    return body + struct.pack("<H", crc16_ccitt(body))
+
+
+def as_relay(f: Frame) -> bytes:
+    """A PACK frame written out as the RELAY frame it stands for: the backend knows only that form."""
+    body = _HDR.pack(MAGIC, VER, RELAY, f.flags, f.src, f.seq, f.ts, f.hops, f.ttl)
+    loc = f.loc
+    body += _LOC.pack(loc.lat1e7, loc.lon1e7, loc.spd_cms, loc.hdg_cdeg, loc.batt_pc, loc.gw_hops) + bytes([len(f.entries)])
+    for e in f.entries:
+        body += _ENTRY.pack(e.src, e.seq, e.lat1e7, e.lon1e7, e.age_4s, e.batt_pc)
+    return body + struct.pack("<H", crc16_ccitt(body))
 
 
 def airtime_ms(payload_len: int, sf: int = 9, bw_hz: int = 125_000, cr: int = 1, preamble: int = 8) -> float:

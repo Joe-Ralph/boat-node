@@ -38,6 +38,14 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(f.entries[1].lat1e7, -337000000)
         self.assertEqual(f.entries[0].age_4s, 5)
 
+    def test_pack_becomes_a_relay_frame(self):
+        f = p.decode(F["pack_two"])
+        self.assertEqual((f.type, [(e.src, e.seq, e.age_4s, e.batt_pc) for e in f.entries]), (p.PACK, [(102, 39, 5, 56), (103, 40, 0, 0xFF)]))
+        self.assertAlmostEqual(f.entries[0].lat1e7, 95100000, delta=100)
+        self.assertAlmostEqual(f.entries[1].lon1e7, 792300000, delta=100)
+        r = p.decode(p.as_relay(f))
+        self.assertEqual((r.type, r.src, r.seq, r.ts, r.flags, r.loc, r.entries), (p.RELAY, f.src, f.seq, f.ts, f.flags, f.loc, f.entries))
+
     def test_decodes_sos_cancel_ack(self):
         s = p.decode(F["sos_hop1"])
         self.assertEqual((s.type, s.src, s.seq, s.hops, s.reason, s.trigger_user), (p.SOS, 101, 4, 1, 1, 555))
@@ -53,6 +61,9 @@ class ProtocolTests(unittest.TestCase):
         self.assertEqual(f.acks_direct, [(100, 41)])
         self.assertEqual(f.acks_relayed, [(102, 11), (103, 3)])
 
+    def test_have_encoding_matches_firmware_byte_for_byte(self):
+        self.assertEqual(p.encode_have(0xFFF0, 1766220030 // 30, 1766220060, {12, 240}, 1 << p.CYCLE_SHIFT), F["have"])
+
     def test_rejects_corruption(self):
         bad = bytearray(F["pos_relay_req"])
         bad[20] ^= 1
@@ -67,28 +78,92 @@ class ProtocolTests(unittest.TestCase):
 
 
 class LogicTests(unittest.TestCase):
-    def test_lists_direct_then_relayed_twice_each(self):
+    def test_lists_direct_then_relayed(self):
         g = GatewayLogic()
         f, up = g.on_frame(F["relay_two"], 0)
         self.assertTrue(up)
-        b1 = p.decode(g.make_beacon(0, 1766220000))
+        b1 = p.decode(g.make_beacon(0, 1766220000.35))
         self.assertEqual(b1.acks_direct, [(100, 41)])
         self.assertEqual(sorted(b1.acks_relayed), [(102, 11), (103, 3)])
-        b2 = p.decode(g.make_beacon(30, 1766220030))
-        self.assertEqual(b2.acks_direct, [(100, 41)])
-        b3 = p.decode(g.make_beacon(60, 1766220060))
-        self.assertEqual(b3.acks_direct + b3.acks_relayed, [])
+        b2 = p.decode(g.make_beacon(30, 1766220030.3))
+        self.assertEqual(b2.acks_direct, [(100, 41)])          # heard directly: listed again in its turn
+        self.assertEqual(b2.acks_relayed, [])                  # nothing new
+        self.assertEqual(p.decode(g.make_beacon(400, 1766220400.3)).acks_direct, [])   # not heard for 5 min
+
+    def test_lists_boats_in_turn(self):
+        g = GatewayLogic()
+        for s in range(20):
+            g._note(200 + s, 1, True, 0)
+        seen = [src for k in range(3) for src, _ in p.decode(g.make_beacon(30 * k, 30 * k + 0.3)).acks_direct]
+        self.assertEqual(len(seen), 24)
+        self.assertEqual(set(seen[:20]), set(range(200, 220)))  # everyone once before anyone twice
+
+    def test_beacon_only_in_lands_window(self):
+        g = GatewayLogic()
+        self.assertFalse(g.beacon_due(1766220000.1))
+        self.assertTrue(g.beacon_due(1766220000.35))
+        g.make_beacon(0, 1766220000.3)
+        self.assertFalse(g.beacon_due(1766220000.4))
+        self.assertFalse(g.beacon_due(1766220031.5))
+        self.assertTrue(g.beacon_due(1766220060.9))
+
+    def test_says_whose_locations_of_the_last_30_s_it_has(self):
+        g = GatewayLogic()
+        block = 1766220030 // 30 & 0xFFFF
+        g._note(12, block, True, 0)
+        g._note(240, block, False, 0)                          # 240 % 232 = 8
+        g._note(13, block - 1, True, 0)
+        f = p.decode(g.make_have(1766220060.6))
+        self.assertEqual((f.type, f.seq), (p.HAVE, block))
+        self.assertEqual([i for i in range(p.HAVE_BITS) if f.have[i // 8] >> (i % 8) & 1], [8, 12])
+
+    def test_boats_that_share_a_bit_must_both_have_come(self):
+        g = GatewayLogic()
+        block = 1766220030 // 30 & 0xFFFF
+        g._note(12, block, True, 0)
+        g._note(12 + p.HAVE_BITS, block - 2, True, 0)          # the same bit, sends every second block, and this one is missing
+        g._note(13, block, True, 0)
+        bits = lambda: [i for i in range(p.HAVE_BITS) if p.decode(g.make_have(1766220060.6)).have[i // 8] >> (i % 8) & 1]
+        self.assertEqual(bits(), [13])
+        g._note(12 + p.HAVE_BITS, block, False, 0)
+        self.assertEqual(bits(), [12, 13])
+
+    def test_after_a_restart_land_goes_by_the_boats_cycle(self):
+        g = GatewayLogic()
+        self.assertEqual(p.decode(g.make_beacon(0, 0.3)).flags, 0)      # nobody heard: names none
+        raw = bytearray(F["pos_relay_req"])
+        raw[3] |= 3 << p.CYCLE_SHIFT
+        raw[-2:] = struct.pack("<H", p.crc16_ccitt(bytes(raw[:-2])))
+        g.on_frame(bytes(raw), 1)
+        self.assertEqual(p.decode(g.make_beacon(30, 30.3)).flags >> p.CYCLE_SHIFT, 3)
+        g._note(101, 9, True, 400)
+        self.assertEqual(p.decode(g.make_beacon(420, 420.3)).flags >> p.CYCLE_SHIFT, 1)
+
+    def test_cycle_follows_the_number_of_boats(self):
+        g = GatewayLogic()
+        code = lambda now: p.decode(g.make_beacon(now, now + 0.3)).flags >> p.CYCLE_SHIFT
+        for s in range(108):
+            g._note(200 + s, 1, False, 0)
+        self.assertEqual(code(0), 1)
+        g._note(500, 1, False, 0)
+        self.assertEqual(code(30), 2)
+        for s in range(103):
+            g._note(200 + s, 2, False, 500)
+        self.assertEqual(code(700), 2)                         # 103 left: still close to the edge
+        for s in range(90):
+            g._note(200 + s, 3, False, 1000)
+        self.assertEqual(code(1200), 1)
 
     def test_duplicate_not_uploaded_twice(self):
         g = GatewayLogic()
         self.assertTrue(g.on_frame(F["pos_relay_req"], 0)[1])
         self.assertFalse(g.on_frame(F["pos_relay_req"], 1)[1])
 
-    def test_sos_reforwarded_at_most_every_20s(self):
+    def test_sos_reforwarded_at_most_every_8s(self):
         g = GatewayLogic()
         self.assertTrue(g.on_frame(F["sos"], 0)[1])
         self.assertFalse(g.on_frame(F["sos_hop1"], 5)[1])     # a repeat, too soon
-        self.assertTrue(g.on_frame(F["sos_hop1"], 21)[1])     # boat still asking
+        self.assertTrue(g.on_frame(F["sos_hop1"], 9)[1])     # boat still asking
 
     def test_ignores_other_gateways(self):
         g = GatewayLogic()
@@ -98,9 +173,77 @@ class LogicTests(unittest.TestCase):
     def test_beacon_caps_at_eight(self):
         g = GatewayLogic()
         for s in range(20):
-            g._note(200 + s, 1, direct=True)
-        b = p.decode(g.make_beacon(0, 0))
+            g._note(200 + s, 1, True, 0)
+        b = p.decode(g.make_beacon(0, 0.3))
         self.assertEqual(len(b.acks_direct), 8)
+
+
+class ClockTests(unittest.TestCase):
+    """The Pi's own clock can be wrong after a start without internet; the boats' GPS time isn't."""
+
+    t = 0.0
+
+    def service(self, wrong_by):
+        svc = Service(Config({"BOATNODE_LOG_FRAMES": "0"}), clock=lambda: self.t, wall=lambda: self.t + wrong_by)
+        return svc
+
+    def hear(self, svc, n):
+        import dataclasses
+        base = p.decode(F["pos_relay_req"])
+        for k in range(n):
+            sent = 1766220000 + 60 * k + (k % 7) * 0.5         # slots start at full and half seconds
+            self.t = sent + p.airtime_ms(p.POS_LEN) / 1000
+            svc.check_clock(dataclasses.replace(base, ts=int(sent), hops=0))
+
+    def test_right_clock_is_left_alone(self):
+        svc = self.service(0.2)
+        self.hear(svc, 40)
+        self.assertEqual(svc.clock_shift, 0.0)
+
+    def test_wrong_clock_follows_the_boats(self):
+        svc = self.service(-3600)
+        self.hear(svc, 40)
+        self.assertAlmostEqual(svc.clock_shift, 3600, delta=0.5)
+
+    def test_small_error_is_found_from_boats_in_their_own_slots(self):
+        import dataclasses
+        base = p.decode(F["pos_relay_req"])
+        for wrong_by in (0.4, -0.7, 0.0):
+            svc = self.service(wrong_by)
+            for k in range(30):
+                src = 12 + 7 * k
+                at, cycle = p.home_slot_s(src, 1)
+                began = 1766220000 + 60 * k + at + 0.1 + (k % 5) * 0.02
+                self.t = began + p.airtime_ms(p.POS_LEN) / 1000
+                svc.check_clock(dataclasses.replace(base, src=src, flags=1 << p.CYCLE_SHIFT, ts=int(began), hops=0))
+            self.assertAlmostEqual(svc.clock_shift, -wrong_by, delta=0.1)
+
+
+class AnswerTests(unittest.TestCase):
+    def test_answer_goes_out_again_after_the_repeats_and_in_the_next_window(self):
+        t = [1766220003.0]
+        svc = Service(Config({"BOATNODE_LOG_FRAMES": "0"}), clock=lambda: t[0], wall=lambda: t[0])
+        sent = []
+
+        class Wire:
+            def sendto(self, data, addr):
+                sent.append((round(t[0] - 1766220000, 1), p.decode(base64.b64decode(json.loads(data[4:])["txpk"]["data"])).type))
+        svc.transport, svc.downlink_addr = Wire(), ("127.0.0.1", 1)
+        svc.queue_tx(F["ack"], front=True)
+        while t[0] < 1766220092:
+            svc.tick()
+            t[0] += 0.05
+        self.assertEqual([round(x) for x, ty in sent if ty == p.ACK], [3, 8, 31])
+        self.assertEqual([ty for x, ty in sent if 30 <= x < 31.5], [p.BEACON, p.HAVE, p.ACK])
+
+
+class UploadTests(unittest.TestCase):
+    def test_backend_gets_pack_frames_as_relay(self):
+        sent = []
+        svc = Service(Config({"BOATNODE_LOG_FRAMES": "0"}), clock=lambda: 0.0, wall=lambda: 1766220011.0)
+        svc.uplink.enqueue = lambda raw, *a: sent.append(p.decode(raw).type)
+        svc.on_frame(F["pack_two"], 5.0, -80)
+        self.assertEqual(sent, [p.RELAY])
 
 
 class UplinkTests(unittest.TestCase):
@@ -182,7 +325,7 @@ class EndToEndTests(unittest.TestCase):
         self.assertEqual((txpk["freq"], txpk["datr"], txpk["ipol"], txpk["imme"]), (865.2, "SF9BW125", False, True))
 
     async def _run(self, cfg):
-        svc = Service(cfg)
+        svc = Service(cfg, wall=lambda: 1766220000.5)       # in land's window, where beacons go out
         task = asyncio.create_task(svc.run())
         await asyncio.sleep(0.1)
         port = svc.transport.get_extra_info("sockname")[1]
@@ -209,7 +352,8 @@ class EndToEndTests(unittest.TestCase):
             except BlockingIOError:
                 await asyncio.sleep(0.02)
         # force a beacon after the frames were heard, then collect it
-        svc.logic.next_beacon_at = 0
+        beacons = svc.logic.stats["beacons"]
+        svc.logic.beacon_due = lambda utc: svc.logic.stats["beacons"] < beacons + 1
         await asyncio.sleep(1.0)
         while True:
             try:

@@ -1,41 +1,17 @@
 #include "mesh/link_state.h"
 
-namespace {
-bool contains(const uint16_t* v, uint8_t n, uint16_t x) {
-  for (uint8_t i = 0; i < n; ++i) if (v[i] == x) return true;
-  return false;
-}
-}  // namespace
-
-void LinkState::on_own_send(uint16_t seq, uint32_t now_ms) {
-  sent_[head_] = {seq, now_ms, 1};
-  head_ = (head_ + 1) % RING;
-}
-
-void LinkState::on_beacon(uint32_t now_ms, float snr_db, bool direct,
-                          const uint16_t* direct_self, uint8_t n_direct,
-                          const uint16_t* relayed_self, uint8_t n_relayed) {
+void LinkState::on_beacon(uint32_t now_ms, float snr_db, bool direct, bool direct_self, bool relayed_self) {
   if (direct && snr_db >= BEACON_SNR_MIN_DB) {
+    snr_avg_ = beacon_ok(now_ms) ? (snr_avg_ + snr_db) / 2 : snr_db;
     last_good_beacon_ms_ = now_ms;
     have_good_beacon_ = true;
   }
-
-  for (auto& s : sent_) {
-    if (s.state != 1) continue;
-    if (contains(direct_self, n_direct, s.seq)) {
-      s.state = 2;
-      missed_ = 0;
-      acked_since_drop_ = true;
-    } else if (contains(relayed_self, n_relayed, s.seq)) {
-      // Land got it, but through a neighbour: not proof that land hears us.
-      s.state = 2;
-      last_receipt_ms_ = now_ms;
-      have_receipt_ = true;
-    } else if (now_ms - s.at_ms >= SEND_ACK_WINDOW_MS) {
-      s.state = 2;
-      if (missed_ < 255) ++missed_;
-      if (missed_ >= SEND_MISS_LIMIT) acked_since_drop_ = false;
-    }
+  if (direct_self) {
+    last_listed_ms_ = now_ms;
+    listed_ = true;
+  } else if (relayed_self) {
+    // Land got it, but through a neighbour: not proof that land hears us.
+    on_relay_receipt(now_ms);
   }
 }
 
@@ -45,11 +21,17 @@ void LinkState::on_relay_receipt(uint32_t now_ms) {
 }
 
 bool LinkState::beacon_ok(uint32_t now_ms) const {
-  return have_good_beacon_ && (now_ms - last_good_beacon_ms_) <= BEACON_TIMEOUT_MS;
+  return have_good_beacon_ && now_ms - last_good_beacon_ms_ <= BEACON_TIMEOUT_MS;
 }
 
 LinkPhase LinkState::phase(uint32_t now_ms) const {
-  if (beacon_ok(now_ms) && acked_since_drop_ && missed_ < SEND_MISS_LIMIT) return LinkPhase::IN_RANGE;
-  if (have_receipt_ && (now_ms - last_receipt_ms_) <= RELAY_RECEIPT_WINDOW_MS) return LinkPhase::RELAYED;
+  if (beacon_ok(now_ms) && listed_ && now_ms - last_listed_ms_ <= LISTED_WINDOW_MS) return LinkPhase::IN_RANGE;
+  if (have_receipt_ && now_ms - last_receipt_ms_ <= RELAY_RECEIPT_WINDOW_MS) return LinkPhase::RELAYED;
   return LinkPhase::ISOLATED;
+}
+
+bool LinkState::last_confirmed(uint32_t* at_ms) const {
+  if (!listed_ && !have_receipt_) return false;
+  *at_ms = !have_receipt_ || (listed_ && (int32_t)(last_listed_ms_ - last_receipt_ms_) > 0) ? last_listed_ms_ : last_receipt_ms_;
+  return true;
 }

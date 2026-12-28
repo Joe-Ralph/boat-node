@@ -1,77 +1,134 @@
 #include "mesh/relay_table.h"
 #include "mesh/codec.h"
 
-void RelayTable::upsert(uint16_t src, uint16_t seq, const Location& loc, uint32_t now_ms) {
+void RelayTable::upsert(uint16_t src, uint16_t seq, const Location& loc, uint32_t now_ms, uint32_t age_ms, uint8_t copies) {
   Row* free_row = nullptr;
   Row* oldest = nullptr;
-  for (auto& r : rows_) {
-    if (r.used && r.src == src) {
-      if (!seq_newer(seq, r.seq)) return;          // same or older: keep what we have
-      r.seq = seq; r.loc = loc; r.heard_ms = now_ms; r.sends = 0; r.last_sent_ms = 0;
-      return;
+  Row* r = nullptr;
+  for (auto& x : rows_) {
+    if (x.used && x.src == src) {
+      // Same or older: keep what we have. But a boat that sent before it knew
+      // the time numbered from 1, which can look newer than the right numbers
+      // after it: what was made minutes later is newer whatever its number.
+      if (!seq_newer(seq, x.seq) && (seq == x.seq || (int32_t)(now_ms - age_ms - x.made_ms) < 240000)) return;
+      r = &x;
+      break;
     }
-    if (!r.used && !free_row) free_row = &r;
-    if (r.used && (!oldest || r.heard_ms < oldest->heard_ms)) oldest = &r;
+    if (!x.used && !free_row) free_row = &x;
+    // when full, a done row goes before one still to be carried, then the oldest
+    if (x.used && (!oldest || x.done > oldest->done ||
+                   (x.done == oldest->done && (int32_t)(x.made_ms - oldest->made_ms) < 0))) oldest = &x;
   }
-  Row* r = free_row ? free_row : oldest;
-  if (!r) return;
+  if (!r) r = free_row ? free_row : oldest;
+  const bool same = r->used && r->src == src;
+  const bool had = same && r->had;
+  const uint32_t had_ms = r->had_ms;
   *r = Row{};
-  r->used = true; r->src = src; r->seq = seq; r->loc = loc; r->heard_ms = now_ms;
+  r->had = had; r->had_ms = had_ms;
+  r->used = true; r->src = src; r->seq = seq; r->loc = loc; r->made_ms = now_ms - age_ms; r->copies = copies;
+  r->done = copies >= RELAY_MAX_COPIES;
 }
 
-void RelayTable::on_overheard(uint16_t src, uint16_t seq) {
-  for (auto& r : rows_)
-    if (r.used && r.src == src && !seq_newer(r.seq, seq)) r.used = false;
+void RelayTable::on_overheard(uint16_t src, uint16_t seq, uint32_t now_ms, uint32_t age_ms) {
+  for (auto& r : rows_) {
+    if (!r.used || r.src != src) continue;
+    const uint32_t made = now_ms - age_ms;
+    if (!r.had || (int32_t)(made - r.had_ms) > 0) { r.had = true; r.had_ms = made; }
+    if (seq_newer(r.seq, seq)) return;
+    if (r.seq != seq) { r.done = true; r.seq = seq; }   // something newer is on its way: not ours to give, but not to be revived
+    if (++r.copies >= RELAY_MAX_COPIES) r.done = true;
+    return;
+  }
 }
 
 void RelayTable::on_gateway_ack(uint16_t src, uint16_t seq) {
-  on_overheard(src, seq);   // same rule: drop if ours is not newer
+  for (auto& r : rows_)
+    if (r.used && r.src == src && !seq_newer(r.seq, seq)) { r.done = true; r.had = true; r.had_ms = r.made_ms; }
 }
 
-void RelayTable::expire(uint32_t now_ms) {
+void RelayTable::on_have(uint16_t seq, const uint8_t bits[]) {
   for (auto& r : rows_) {
-    if (!r.used) continue;
-    if (now_ms - r.heard_ms > RELAY_ENTRY_MAX_AGE_MS) r.used = false;
-    else if (r.sends >= RELAY_MAX_SENDS && now_ms - r.last_sent_ms >= RELAY_RESEND_AFTER_MS) r.used = false;
+    if (!r.used || r.seq != seq) continue;
+    const uint16_t b = r.src % HAVE_BITS;
+    if (bits[b / 8] >> (b % 8) & 1) { r.done = true; r.had = true; r.had_ms = r.made_ms; }
+    else { r.done = false; r.copies = 0; }
   }
 }
 
-uint8_t RelayTable::pick(uint32_t now_ms, RelayEntry* out, uint8_t max) {
+// How much a row brings land forward: ms between it and the last one carried.
+uint32_t RelayTable::news(const Row& r) {
+  const int32_t gain = (int32_t)(r.made_ms - r.had_ms);
+  return !r.had ? RELAY_ENTRY_MAX_AGE_MS : gain <= 0 ? 0 : gain > (int32_t)RELAY_ENTRY_MAX_AGE_MS ? RELAY_ENTRY_MAX_AGE_MS : (uint32_t)gain;
+}
+
+void RelayTable::expire(uint32_t now_ms) {
+  for (auto& r : rows_)
+    if (r.used && now_ms - r.made_ms > RELAY_ENTRY_MAX_AGE_MS) r.used = false;
+}
+
+uint8_t RelayTable::pick(uint32_t now_ms, RelayEntry* out, uint8_t max, const Location* own, uint16_t own_seq) {
   expire(now_ms);
+  for (auto& r : rows_) r.picked = false;
   uint8_t n = 0;
   bool taken[NEARBY_CACHE_SIZE] = {};
+  if (own)
+    for (int i = 0; i < NEARBY_CACHE_SIZE; ++i) taken[i] = !fits(rows_[i], *own, own_seq);
   while (n < max) {
     int best = -1;
     for (int i = 0; i < NEARBY_CACHE_SIZE; ++i) {
       const Row& r = rows_[i];
-      if (!r.used || taken[i] || r.sends >= RELAY_MAX_SENDS) continue;
-      if (r.sends > 0 && now_ms - r.last_sent_ms < RELAY_RESEND_AFTER_MS) continue;
-      if (best < 0 || r.heard_ms < rows_[best].heard_ms) best = i;
+      if (!r.used || r.done || taken[i]) continue;
+      if (best < 0) { best = i; continue; }
+      const Row& b = rows_[best];
+      if (r.copies != b.copies) { if (r.copies < b.copies) best = i; continue; }
+      // what counts is whether one or more earlier locations were missed, not some seconds more or less
+      const uint32_t nr = news(r) / 45000, nb = news(b) / 45000;
+      if (nr != nb ? nr > nb : (int32_t)(r.made_ms - b.made_ms) > 0) best = i;
     }
     if (best < 0) break;
     taken[best] = true;
     Row& r = rows_[best];
+    r.picked = true;
     RelayEntry& e = out[n++];
     e.src = r.src; e.seq = r.seq; e.lat1e7 = r.loc.lat1e7; e.lon1e7 = r.loc.lon1e7;
     e.batt_pc = r.loc.batt_pc;
-    const uint32_t age_4s = (now_ms - r.heard_ms) / 4000;
+    const uint32_t age_4s = (now_ms - r.made_ms) / 4000;
     e.age_4s = age_4s > 255 ? 255 : (uint8_t)age_4s;
-    r.sends++;
-    r.last_sent_ms = now_ms;
   }
   return n;
+}
+
+void RelayTable::sent() {
+  for (auto& r : rows_) {
+    if (!r.used || !r.picked) continue;              // a row that got a newer location meanwhile isn't
+    r.picked = false;
+    if (++r.copies >= RELAY_MAX_COPIES) r.done = true;
+    r.had = true; r.had_ms = r.made_ms;
+  }
+}
+
+bool RelayTable::fits(const Row& r, const Location& own, uint16_t own_seq) {
+  RelayEntry e;
+  e.seq = r.seq; e.lat1e7 = r.loc.lat1e7; e.lon1e7 = r.loc.lon1e7;
+  return fits_pack(own, own_seq, e);
+}
+
+bool RelayTable::needs_long_form(uint32_t now_ms, const Location& own, uint16_t own_seq) {
+  expire(now_ms);
+  for (auto& r : rows_) if (r.used && !r.done && r.copies == 0 && !fits(r, own, own_seq)) return true;
+  return false;
 }
 
 uint8_t RelayTable::pending(uint32_t now_ms) {
   expire(now_ms);
   uint8_t n = 0;
-  for (auto& r : rows_) if (r.used && r.sends == 0) ++n;
+  for (auto& r : rows_) if (r.used && !r.done && r.copies == 0) ++n;
   return n;
 }
 
 uint8_t RelayTable::size() const {
   uint8_t n = 0;
-  for (auto& r : rows_) if (r.used) ++n;
+  for (auto& r : rows_) if (r.used && !r.done) ++n;
   return n;
 }
 

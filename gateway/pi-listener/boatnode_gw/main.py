@@ -11,7 +11,9 @@ import json
 import logging
 import os
 import signal
+import statistics
 import time
+from collections import deque
 
 from . import protocol as p
 from . import semtech
@@ -19,6 +21,10 @@ from .logic import GatewayLogic
 from .uplink import Uplink
 
 log = logging.getLogger("boatnode_gw")
+
+
+SEND_DELAY_S = 0.15         # a boat's send starts this long after its slot does: lead, late GPS sentence, channel check
+ANSWER_AGAIN_S = 4.5        # a call's repeats last about 4 s and can drown the first answer
 
 
 class Config:
@@ -60,6 +66,11 @@ class Service:
         self.tx_queue: list[bytes] = []
         self.next_tx_at = 0.0
         self.flush_now = asyncio.Event()
+        self.answers_soon: list[tuple[float, bytes]] = []   # (when, answer) to send a second time
+        self.answers_again: list[bytes] = []          # SOS answers to repeat in land's next window
+        self.clock_shift = 0.0                        # added to this computer's clock to get the boats' (GPS) time
+        self._clock_diffs: deque[float] = deque(maxlen=40)
+        self._fine_diffs: deque[float] = deque(maxlen=40)
 
     # ---------------------------------------------------------------- UDP in
     def on_udp(self, data: bytes, addr) -> None:
@@ -83,11 +94,14 @@ class Service:
         frame, upload = self.logic.on_frame(raw, self.clock())
         if frame is None:
             return
+        self.check_clock(frame)
         if self.cfg.log_frames:
             log.info(json.dumps({"type": frame.type_name, "src": frame.src, "seq": frame.seq,
                                  "hops": frame.hops, "snr": snr, "rssi": rssi,
                                  "carried": [e.src for e in frame.entries]}))
         if upload:
+            if frame.type == p.PACK:
+                raw = p.as_relay(frame)
             self.uplink.enqueue(raw, snr, rssi, self.wall())
             if frame.type in (p.SOS, p.CANCEL):
                 self.flush_now.set()
@@ -96,6 +110,8 @@ class Service:
     def queue_tx(self, frame: bytes, front: bool = False) -> None:
         if front:
             self.tx_queue.insert(0, frame)
+            self.answers_soon.append((self.clock() + ANSWER_AGAIN_S, frame))
+            self.answers_again.append(frame)
         else:
             self.tx_queue.append(frame)
 
@@ -104,16 +120,48 @@ class Service:
         if not self.tx_queue or now < self.next_tx_at or not (self.transport and self.downlink_addr):
             return
         frame = self.tx_queue.pop(0)
+        if frame[2] in (p.BEACON, p.HAVE) and (self.wall() + self.clock_shift) % p.BLOCK_S > p.LAND_WINDOW_S:
+            return                                   # waited too long for the forwarder: it would run into boats' slots
         self.transport.sendto(semtech.pull_resp(frame, self.cfg.freq_mhz, self.cfg.datr,
                                                 self.cfg.codr, self.cfg.tx_power), self.downlink_addr)
         # one frame on air at a time, plus a small gap
         self.next_tx_at = now + p.airtime_ms(len(frame)) / 1000 + 0.15
 
     def tick(self) -> None:
-        now = self.clock()
-        if self.logic.beacon_due(now):
-            self.queue_tx(self.logic.make_beacon(now, int(self.wall())))
+        now, utc = self.clock(), self.wall() + self.clock_shift
+        if self.logic.beacon_due(utc):
+            self.queue_tx(self.logic.make_beacon(now, utc))
+            self.queue_tx(self.logic.make_have(utc))
+            # no boat sends a location now, so an answer that drowned the first time gets through
+            for frame in self.answers_again[-1:]:
+                self.queue_tx(frame)
+            self.answers_again.clear()
+        while self.answers_soon and now >= self.answers_soon[0][0]:
+            self.tx_queue.insert(0, self.answers_soon.pop(0)[1])   # boats that have it already don't repeat it again
         self.pump_tx()
+
+    def check_clock(self, frame: p.Frame) -> None:
+        """The boats' slots hang on GPS time, land's window on this computer's clock. Without internet or a battery
+        for the clock, a Pi can start with a wrong time: then go by what the boats' frames say."""
+        if frame.type not in (p.POS, p.RELAY, p.PACK) or frame.hops or not frame.ts:
+            return
+        began = self.wall() - p.airtime_ms(len(frame.raw)) / 1000
+        code = p.cycle_code(frame.flags)
+        if code:
+            # Sent in the slot that its id gives it? Then we know to some tens of ms when that was.
+            at, cycle = p.home_slot_s(frame.src, code)
+            start = frame.ts - frame.ts % cycle + at
+            if int(start) == frame.ts:
+                self._fine_diffs.append(start + SEND_DELAY_S - began)
+        # else: ts has whole seconds, and a location starts at a full or half second
+        self._clock_diffs.append(frame.ts + 0.4 - began)
+        diffs, least = (self._fine_diffs, 0.1) if len(self._fine_diffs) >= 12 else (self._clock_diffs, 1.0)
+        if len(diffs) < 12:
+            return
+        shift = statistics.median(diffs)
+        if abs(shift - self.clock_shift) > least:
+            log.warning("this computer's clock is %.2f s off the boats' GPS time: going by theirs", -shift)
+            self.clock_shift = shift
 
     async def flush_loop(self) -> None:
         loop = asyncio.get_running_loop()

@@ -82,6 +82,36 @@ size_t encode_relay(const Header& h, const Location& own,
   return finish_crc(w);
 }
 
+namespace {
+constexpr int32_t PACK_UNIT = 200;                          // 1e-7 deg
+int32_t pack_steps(int32_t d) { return (d + (d < 0 ? -PACK_UNIT / 2 : PACK_UNIT / 2)) / PACK_UNIT; }
+}  // namespace
+
+bool fits_pack(const Location& own, uint16_t seq, const RelayEntry& e) {
+  if ((own.lat1e7 == 0 && own.lon1e7 == 0) || (uint16_t)(seq - e.seq) > 15) return false;
+  const int64_t dlat = (int64_t)e.lat1e7 - own.lat1e7, dlon = (int64_t)e.lon1e7 - own.lon1e7;
+  const int64_t most = 32767LL * PACK_UNIT;
+  return dlat <= most && dlat >= -most && dlon <= most && dlon >= -most;
+}
+
+size_t encode_pack(const Header& h, const Location& own,
+                   const RelayEntry* e, uint8_t n, uint8_t* out) {
+  if (n > PACK_MAX_ENTRIES) n = PACK_MAX_ENTRIES;
+  W w{out};
+  put_header(w, h, PKT_PACK);
+  put_loc(w, own);
+  w.u8(n);
+  for (uint8_t i = 0; i < n; ++i) {
+    const uint8_t batt = e[i].batt_pc == BATT_UNKNOWN ? 15 : e[i].batt_pc / 7 > 14 ? 14 : e[i].batt_pc / 7;
+    w.u16(e[i].src);
+    w.u16((uint16_t)(int16_t)pack_steps(e[i].lat1e7 - own.lat1e7));
+    w.u16((uint16_t)(int16_t)pack_steps(e[i].lon1e7 - own.lon1e7));
+    w.u8(e[i].age_4s);
+    w.u8((uint8_t)((uint16_t)(h.seq - e[i].seq) & 15) | (uint8_t)(batt << 4));
+  }
+  return finish_crc(w);
+}
+
 size_t encode_beacon(const Header& h, const AckRef* d, uint8_t nd,
                      const AckRef* r, uint8_t nr, uint8_t* out) {
   if (nd > BEACON_MAX_ACKS) nd = BEACON_MAX_ACKS;
@@ -91,6 +121,13 @@ size_t encode_beacon(const Header& h, const AckRef* d, uint8_t nd,
   w.u8(nd); w.u8(nr);
   for (uint8_t i = 0; i < nd; ++i) { w.u16(d[i].src); w.u16(d[i].seq); }
   for (uint8_t i = 0; i < nr; ++i) { w.u16(r[i].src); w.u16(r[i].seq); }
+  return finish_crc(w);
+}
+
+size_t encode_have(const Header& h, const uint8_t bits[HAVE_BYTES], uint8_t* out) {
+  W w{out};
+  put_header(w, h, PKT_HAVE);
+  for (size_t i = 0; i < HAVE_BYTES; ++i) w.u8(bits[i]);
   return finish_crc(w);
 }
 
@@ -129,6 +166,7 @@ DecodeResult decode(const uint8_t* buf, size_t len, Frame* f) {
   const uint8_t type = buf[2];
   switch (type) {
     case PKT_POS:    if (len != POS_LEN)    return DecBadLength; break;
+    case PKT_HAVE:   if (len != HAVE_LEN)   return DecBadLength; break;
     case PKT_SOS:    if (len != SOS_LEN)    return DecBadLength; break;
     case PKT_ACK:    if (len != ACK_LEN)    return DecBadLength; break;
     case PKT_CANCEL: if (len != CANCEL_LEN) return DecBadLength; break;
@@ -138,9 +176,15 @@ DecodeResult decode(const uint8_t* buf, size_t len, Frame* f) {
       if (n > RELAY_MAX_ENTRIES || len != RELAY_LEN(n)) return DecBadLength;
       break;
     }
+    case PKT_PACK: {
+      if (len < PACK_LEN(0)) return DecBadLength;
+      const uint8_t n = buf[HDR_LEN + LOC_BODY_LEN];
+      if (n > PACK_MAX_ENTRIES || len != PACK_LEN(n)) return DecBadLength;
+      break;
+    }
     case PKT_BEACON: {
       if (len < BEACON_LEN(0)) return DecBadLength;
-      const uint8_t n = buf[HDR_LEN] + buf[HDR_LEN + 1];
+      const unsigned n = (unsigned)buf[HDR_LEN] + buf[HDR_LEN + 1];      // not 8 bits: 250 + 10 must not pass as 4
       if (n > BEACON_MAX_ACKS || len != BEACON_LEN(n)) return DecBadLength;
       break;
     }
@@ -174,11 +218,28 @@ DecodeResult decode(const uint8_t* buf, size_t len, Frame* f) {
         e.age_4s = r.u8(); e.batt_pc = r.u8();
       }
       break;
+    case PKT_PACK:
+      f->loc = get_loc(r);
+      f->n_entries = r.u8();
+      for (uint8_t i = 0; i < f->n_entries; ++i) {
+        RelayEntry& e = f->entries[i];
+        e.src = r.u16();
+        e.lat1e7 = f->loc.lat1e7 + (int16_t)r.u16() * PACK_UNIT;
+        e.lon1e7 = f->loc.lon1e7 + (int16_t)r.u16() * PACK_UNIT;
+        e.age_4s = r.u8();
+        const uint8_t x = r.u8();
+        e.seq = f->hdr.seq - (x & 15);
+        e.batt_pc = (x >> 4) == 15 ? BATT_UNKNOWN : (x >> 4) * 7;
+      }
+      break;
     case PKT_BEACON:
       f->n_direct = r.u8(); f->n_relayed = r.u8();
       for (uint8_t i = 0; i < f->n_direct + f->n_relayed; ++i) {
         f->acks[i].src = r.u16(); f->acks[i].seq = r.u16();
       }
+      break;
+    case PKT_HAVE:
+      for (auto& b : f->have) b = r.u8();
       break;
     case PKT_SOS:
       f->loc.lat1e7 = r.i32(); f->loc.lon1e7 = r.i32();

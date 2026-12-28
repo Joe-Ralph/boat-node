@@ -6,6 +6,9 @@
 > a fleet simulation and a local-Postgres run pass; not yet flashed or run on the Pi. The beacon lists acknowledgements in two groups (heard directly /
 > carried by a relay), so a boat that land only hears through a neighbour never counts itself in range.
 
+>
+> **28 Dec 2026:** sending moments, carrying, acknowledgements and SOS repeats changed: see
+> [boatnode-v3-slots.md](boatnode-v3-slots.md). Where the two differ, that one holds.
 
 Date: 20 Dec 2026. Repo: Joe-Ralph/boat-node. Builds on the May branch `feat/boatnode-backend-v10`.
 
@@ -64,7 +67,7 @@ magic u8 = 0xBA | ver u8 = 0x03 | type u8 | flags u8 | src u16 | seq u16 | ts u3
 
 The boat's name and user id are no longer sent over the air, because the backend looks them up from `src`. That cuts POS from 46 to 30 bytes.
 
-**Channel load:** 30 boats sending POS every 120 s plus a beacon every 30 s comes to about 7% of the channel. That's well inside what a shared LoRa channel handles. As far as I know, India's 865–867 MHz rules set no duty-cycle cap, but low airtime still keeps collisions down.
+**Channel load:** 30 boats sending POS every 120 s plus a beacon every 30 s comes to about 7% of the channel. That's well inside what a shared LoRa channel handles. India's 2021 rules for 865–868 MHz do set limits on time on air: see the end of boatnode-v3-slots.md.
 
 ## 3. Link state machine (boat)
 

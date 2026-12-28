@@ -1,6 +1,7 @@
 #include <unity.h>
 #include <string.h>
 #include "mesh/codec.h"
+#include "mesh/crc16.h"
 
 static const uint8_t KEY[16]   = {1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16};
 static const uint8_t OTHER[16] = {16,15,14,13,12,11,10,9,8,7,6,5,4,3,2,1};
@@ -89,6 +90,45 @@ void test_beacon_roundtrip() {
   TEST_ASSERT_EQUAL(70, f.acks[2].seq);
 }
 
+void test_pack_roundtrip_within_two_metres() {
+  RelayEntry e[5];
+  for (int i = 0; i < 5; ++i) { e[i].src = 100 + i; e[i].seq = 65530 + i * 3; e[i].lat1e7 = 95012345 + (i - 2) * 1234567; e[i].lon1e7 = 792345678 - (i - 2) * 1999999; e[i].age_4s = i * 9; e[i].batt_pc = i ? i * 25 : BATT_UNKNOWN; }
+  uint8_t buf[MAX_FRAME_LEN];
+  const Header h = hdr(PKT_PACK, 9, 7);                       // seqs wrap between the oldest entry and ours
+  for (auto& x : e) TEST_ASSERT_TRUE(fits_pack(loc(), h.seq, x));
+  const size_t n = encode_pack(h, loc(), e, 5, buf);
+  TEST_ASSERT_EQUAL(71, n);
+  Frame f;
+  TEST_ASSERT_EQUAL(DecOk, decode(buf, n, &f));
+  TEST_ASSERT_EQUAL(5, f.n_entries);
+  for (int i = 0; i < 5; ++i) {
+    TEST_ASSERT_EQUAL(e[i].src, f.entries[i].src);
+    TEST_ASSERT_EQUAL(e[i].seq, f.entries[i].seq);
+    TEST_ASSERT_EQUAL(e[i].age_4s, f.entries[i].age_4s);
+    const int32_t a = f.entries[i].lat1e7 - e[i].lat1e7, o = f.entries[i].lon1e7 - e[i].lon1e7;
+    TEST_ASSERT_TRUE(a <= 100 && a >= -100 && o <= 100 && o >= -100);   // 1e-5 deg, 1.1 m
+  }
+  TEST_ASSERT_EQUAL(BATT_UNKNOWN, f.entries[0].batt_pc);
+  TEST_ASSERT_EQUAL(98, f.entries[4].batt_pc);
+  e[0].seq = 7 - 16;
+  TEST_ASSERT_FALSE(fits_pack(loc(), h.seq, e[0]));           // too old
+  e[1].lat1e7 += 9000000;
+  TEST_ASSERT_FALSE(fits_pack(loc(), h.seq, e[1]));           // too far
+  TEST_ASSERT_FALSE(fits_pack(Location(), h.seq, e[2]));      // our own position isn't known, or private
+}
+
+void test_have_roundtrip() {
+  uint8_t bits[HAVE_BYTES] = {}, buf[MAX_FRAME_LEN];
+  bits[1] = 0x10; bits[28] = 0x80;
+  const size_t n = encode_have(hdr(PKT_HAVE, 0xFFF0, 58874), bits, buf);
+  TEST_ASSERT_EQUAL(45, n);
+  Frame f;
+  TEST_ASSERT_EQUAL(DecOk, decode(buf, n, &f));
+  TEST_ASSERT_EQUAL(58874, f.hdr.seq);
+  TEST_ASSERT_EQUAL(0x10, f.have[1]);
+  TEST_ASSERT_EQUAL(0x80, f.have[28]);
+}
+
 void test_crc_catches_corruption() {
   uint8_t buf[MAX_FRAME_LEN];
   const size_t n = encode_pos(hdr(PKT_POS, 42, 7), loc(), buf);
@@ -164,14 +204,26 @@ void test_seq_newer_wraps() {
   TEST_ASSERT_FALSE(seq_newer(5, 5));
 }
 
+// 250 + 10 listings are 4 in eight bits, and four is what this frame has room for.
+void test_beacon_counts_that_overflow_are_refused() {
+  uint8_t b[BEACON_LEN(4)] = {PKT_MAGIC, PKT_VER, PKT_BEACON, 0, 0xF0, 0xFF, 1, 0, 0, 0, 0, 0, 0, 1, 250, 10};
+  const uint16_t c = crc16_ccitt(b, sizeof b - 2);
+  b[sizeof b - 2] = c & 0xFF; b[sizeof b - 1] = c >> 8;
+  Frame f;
+  TEST_ASSERT_EQUAL((int)DecBadLength, (int)decode(b, sizeof b, &f));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
+  RUN_TEST(test_beacon_counts_that_overflow_are_refused);
   RUN_TEST(test_sizes_match_plan);
   RUN_TEST(test_pos_roundtrip);
   RUN_TEST(test_negative_coordinates_roundtrip);
   RUN_TEST(test_relay_roundtrip);
   RUN_TEST(test_relay_clips_to_six);
   RUN_TEST(test_beacon_roundtrip);
+  RUN_TEST(test_pack_roundtrip_within_two_metres);
+  RUN_TEST(test_have_roundtrip);
   RUN_TEST(test_crc_catches_corruption);
   RUN_TEST(test_rejects_wrong_version_and_length);
   RUN_TEST(test_signature_survives_relay_hops);

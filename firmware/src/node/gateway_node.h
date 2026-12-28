@@ -5,6 +5,7 @@
 #include "mesh/packet.h"
 #include "mesh/codec.h"
 #include "mesh/dedup.h"
+#include "mesh/slots.h"
 #include "mesh/tx_queue.h"
 
 // Land-gateway protocol logic, hardware-free.
@@ -14,11 +15,13 @@
 // to a listener script on the Raspberry Pi that drives the SX1302.
 //
 // - Every frame heard is handed to `on_frame` (the backend uplink).
-// - Every BEACON_INTERVAL_MS a beacon goes out listing what land heard:
-//   locations heard directly, and locations carried inside RELAY frames.
-//   Each listing is announced in two beacons, so one missed beacon is harmless.
+// - Every 30 s, in land's window of the slot clock (mesh/slots.h), a beacon goes
+//   out. It says how long the fleet's send cycle is, and lists boats: those
+//   heard directly in turn, the longest unlisted first, then with room left
+//   those that arrived inside RELAY frames. A HAVE frame after it says whose
+//   locations of the last 30 s arrived at all.
 // - An SOS whose signature checks out gets a signed ACK straight away
-//   (and again, at most every 20 s, if the boat keeps repeating it).
+//   (and again, at most every 8 s, while copies of the call keep coming).
 
 class GatewayNode {
 public:
@@ -37,11 +40,20 @@ public:
 
   uint32_t sos_acked() const { return sos_acked_; }
   uint32_t sos_bad_sig() const { return sos_bad_sig_; }
+  uint16_t boats_heard(uint32_t now_ms) const;   // in the last 10 min, directly or carried
+  uint8_t  cycle_code() const { return cycle_; }
 
 private:
-  struct Pending { uint16_t src, seq; uint8_t announced; bool direct; bool used; };
-  static constexpr uint8_t PENDING_CAP = 32;
-  Pending  pending_[PENDING_CAP] = {};
+  struct Boat {
+    uint16_t src = 0, seq = 0;                // newest location
+    bool     used = false, direct = false, carried = false, listed = false, fresh = false;
+    uint32_t heard_ms = 0, direct_ms = 0, listed_ms = 0;
+  };
+  static constexpr uint16_t BOATS_CAP = 300;
+  Boat     boats_[BOATS_CAP];
+  uint8_t  cycle_ = 1;
+  uint8_t  cycle_told_ = 0;           // the longest cycle boats named: after a restart land doesn't know all boats yet
+  uint32_t begin_ms_ = 0;
 
   struct SosSeen { uint16_t src, seq; uint32_t last_ack_ms; bool used; };
   SosSeen  sos_[8] = {};
@@ -50,17 +62,23 @@ private:
   uint16_t  src_ = ADDR_GATEWAY_MIN;
   uint16_t  beacon_seq_ = 0;
   uint16_t  ack_seq_ = 0;
-  uint32_t  next_beacon_ms_ = 0;
-  bool      have_time_ = false;
-  uint32_t  unix_base_ = 0, unix_at_ms_ = 0;
+  uint32_t  next_beacon_ms_ = 0;      // without a clock
+  int64_t   last_block_ = -1;         // the 30 s block the last beacon went out in
+  SlotClock clock_;
+  struct Have { uint16_t seq = 0; uint8_t bits[HAVE_BYTES] = {}; };
+  Have      have_[3];                 // for this block and the two before it, by seq % 3
   KeyLookup keys_ = nullptr;
   FrameSink sink_ = nullptr;
   void*     ctx_ = nullptr;
   DedupCache dedup_;
   TxQueue   txq_;
+  uint8_t   again_[ACK_LEN] = {};     // the last SOS answer, to send once more
+  uint32_t  again_ms_ = 0;
+  bool      again_due_ = false;
   uint32_t  sos_acked_ = 0, sos_bad_sig_ = 0;
 
   uint32_t unix_now(uint32_t now_ms) const;
-  void note(uint16_t src, uint16_t seq, bool direct);
+  void note(uint16_t src, uint16_t seq, bool direct, uint32_t now_ms);
+  void send_beacon(uint32_t now_ms);
   void answer_sos(const Frame& f, const uint8_t* buf, size_t len, uint32_t now_ms);
 };

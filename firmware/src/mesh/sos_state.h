@@ -3,7 +3,8 @@
 
 // FSM-3 · SOS Originator.
 // Owns local sequence counter, retry schedule, ACK / CANCEL transitions.
-// Retry backoff: 0, 30, 60, 120, 300, 300, ... seconds (last value repeats).
+// Retry backoff: 0, 12, 30, 60, 120, 300, 300, ... seconds (last value repeats).
+// With a battery almost empty: 0, 12, 30, 300, 300, ...
 
 enum class SosPhase : uint8_t {
   IDLE,
@@ -26,7 +27,7 @@ public:
 
   void on_ack(uint16_t ack_seq, uint8_t status);
   void user_cancel();
-  void battery_check(uint8_t pct);
+  void battery_check(uint8_t pct);   // low: call less often, never stop
   void tick(uint32_t now_ms);   // drives ACKED -> IDLE after 5 min hold
 
   SosPhase phase()   const { return phase_; }
@@ -46,4 +47,5 @@ private:
   uint8_t  reason_      = 0;
   uint16_t user_id_     = 0;
   bool     first_tx_done_ = false;
+  bool     low_batt_    = false;
 };
