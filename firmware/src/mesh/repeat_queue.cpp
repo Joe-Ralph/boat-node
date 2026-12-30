@@ -24,6 +24,11 @@ void RepeatQueue::heard(uint16_t src, uint16_t seq, uint8_t type) {
     if (s.fwd.matches(src, seq, type)) s.fwd.heard();
 }
 
+void RepeatQueue::answered(uint16_t src, uint16_t seq) {
+  for (auto& s : slots_)
+    if (s.fwd.state == FwdState::PENDING && call_answered(s.buf, src, seq)) s.fwd.state = FwdState::EMPTY;
+}
+
 size_t RepeatQueue::poll(uint32_t now_ms, uint8_t* out) {
   for (auto& s : slots_) {
     const FwdState st = s.fwd.tick(now_ms);

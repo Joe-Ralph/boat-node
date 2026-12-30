@@ -1,11 +1,13 @@
 # BoatNode v3 with time slots
 
-Date: 28 Dec 2026, third version. Branch `claude/boatnode-any-boat`, on top of the second
+Date: 30 Dec 2026, fourth version (part 11). Branch `claude/boatnode-sos-crowd`, on top of the third
+(28 Dec, `claude/boatnode-any-boat`), the second
 (`claude/boatnode-mesh-slots-2`), the first (`claude/boatnode-mesh-slots`) and `claude/boatnode-hybrid-v3`.
 Part 8 says what the second one changed, part 9 what the third one did so that the size and build of a
-boat matter less, and part 10 what no firmware can do about them.
+boat matter less, part 10 what no firmware can do about them, and part 11 what the fourth one changed for
+many SOS calls at once.
 Builds on `boatnode-v3-relay.md`; where the two differ, this one holds. Same board (ESP32, one
-RFM95), same gateway, same channel and settings (865.2 MHz, SF9), but 17 dBm since the third version. No chip has run it yet:
+RFM95), same gateway, same channel and settings (865.2 MHz, SF9), but 17 dBm since the third version. No real board has run it yet:
 the figures come from simulated fleets, see part 6.
 
 ## 1. Why
@@ -65,6 +67,7 @@ slots of 0.5 s for boats.
 - Until the caller hears another boat pass its call on, it sends the same frame again every 4 s, after 20
   times every 15 s, and a new call at least every 60 s (part 9).
 - Land answers at once, again after 4.5 s and once more in its next window.
+- A boat that has heard land's answer no longer repeats the call it was for (part 11).
 - A low battery makes the calls rarer (every 5 min). It no longer stops or cancels them.
 
 ## 5. Faults fixed on the way
@@ -173,7 +176,7 @@ Looked at and left out, by replaying the recorded runs or by reasoning:
 - **Smaller position frames, less power near land:** no gain, a slot is as long as the longest frame.
 - **Fewer repeats of land's SOS answer:** would have made some callers wait longer.
 - **Dropping a pending SOS repeat once the answer is heard:** saves airtime, but boats can't check the
-  answer, so a forged one could silence a real call. Possible once land's frames are signed.
+  answer, so a forged one could silence a real call. Done since, for the first two calls only: part 11.
 
 ## 9. What the third version changed: boats of any size and build
 
@@ -302,3 +305,53 @@ it is heard. In the simulation, for a fleet up to 25 km out:
 6. **Spacing of the fleet:** a boat with nobody within reach and land over the horizon is alone. About one
    position in ten in these fleets came from such a boat at that moment. Their SOS goes on calling until
    someone comes within reach. Only another kind of radio (satellite) would change that.
+
+## 11. What the fourth version changed: many SOS calls at once
+
+A squall seldom hits one boat. With 5 or 10 of 200 boats calling within 5 seconds the third version lost no
+call, but the answer took up to 4 minutes. One call sets off about 225 packets. Ten fill the channel, calls and
+answers drown, and the next try comes only 12, 42 and 102 s after the press.
+
+| Change | Where |
+|---|---|
+| A boat that has heard land answer a call doesn't repeat it any more | `BoatNode::note_answer`, `call_answered` |
+| A repeat waits for a quiet channel up to 10 s, not about 3 s | `LBT_MAX_TRIES_REPEAT`, `REPEAT_WAIT_MAX_MS` |
+| Room for 16 repeats, not 8. A call that found no room was never repeated by that boat | `MAX_INFLIGHT_FWD`, `TxQueue::CAP` |
+| The third call without an answer may travel 10 steps, as the comment said. It was the fourth | `SOS_WIDE_FROM` |
+
+No message format changed, and land's software needs no change. It works beside boats with older firmware.
+
+**A forged answer can't silence a caller.** Boats can't check land's signature. So an answer never stops the
+third call without an answer or a later one, a call from a boat without the time, one from a boat whose clock
+is 12 s or more behind, or one from a boat with firmware older than the third version. In the host test
+someone answers every second in land's name: the call still reaches land within 50 s of the press.
+
+### Measured
+
+All pressing within 5 s; how it was run is in Aether's `docs/examples/boatnode-fleet/BOATS.md`, "Many SOS calls at once".
+
+| 10 of 200 boats at once | Third version: at land, median / slowest | answered, median / slowest | over a minute | Fourth version: at land | answered | over a minute |
+|---|---|---|---|---|---|---|
+| Aether, neighbours, 3 layouts, 30 calls | 33 s / 125 s | 62 s / 227 s | 15 | 25 s / 76 s | 38 s / 107 s | 7 |
+| Aether, worst-placed, 3 layouts, 30 calls | 26 s / 105 s | 31 s / 109 s | 5 | 18 s / 56 s | 25 s / 61 s | 1 |
+| Quick version, neighbours, 24 layouts three times, 720 calls | | 49 s / 1 never in 8 min | 35% | | 39 s / 122 s | 24% |
+| Quick version, worst-placed, 24 layouts, 240 calls | 21 s / 111 s | 31 s / 118 s | 8% | 16 s / 103 s | 23 s / 105 s | 3% |
+
+With 5 neighbours at once the median answer comes after 18 s instead of 23, all within a minute with both. (Quick version, 120 calls.)
+
+One SOS at a time is as before (median 3 s, 960 calls), and so are positions: 98.2% of 200 boats' against 97.9%.
+
+**What it costs.** Of 960 calls one at a time 21 took longer than 15 s to answer, against 17 before.
+That is within chance, but it isn't better.
+
+**Still rare, and not looked into further:** 1 of the 720 calls with the third version never got to land in 8 minutes. Only 3 or 4
+boats heard that caller; it heard them repeat, took its call as passed on and waited up to 5 minutes for the next
+one, while their repeats died out. It got through with the fourth version, but the same can happen there.
+
+Five boards ran as the real ESP32 image, 300 s with two SOS calls: 74 packets sent and 212 received, against
+75 and 225 in the build the fleets use. Both calls were answered.
+
+Tried and left out: counting an answer as one repeat heard, spreading the caller's later calls, and answers before
+calls in the send queue (none gained anything). Letting an answer stop the third call too would bring the 24% to
+about 13%, but someone with a radio could then hold a call back for 102 s, or almost 6 minutes with a low battery.
+A caller with the third version still has that longer limit: its wide calls start with the fourth.

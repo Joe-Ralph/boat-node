@@ -47,5 +47,11 @@ bool verify_signature(const uint8_t key[16], const uint8_t* buf, size_t len);
 // Returns false (and leaves buf unchanged) if hops would exceed ttl.
 bool bump_hops(uint8_t* buf, size_t len);
 
+// Is this frame a call of boat `src`'s SOS `seq`, one of those that an answer from land makes needless to repeat?
+// Boats can't check land's signature, so the answer we heard may be forged. Never the third call without an answer or
+// a later one (those may travel MESH_TTL_MAX), nor any of a boat with older firmware or without
+// the time, whose later calls look like the first.
+bool call_answered(const uint8_t* buf, uint16_t src, uint16_t seq);
+
 // Sequence-number comparison that survives 16-bit wrap: a newer than b.
 inline bool seq_newer(uint16_t a, uint16_t b) { return (int16_t)(uint16_t)(a - b) > 0; }

@@ -233,6 +233,8 @@ void BoatNode::handle_signed(const Frame& f, const uint8_t* buf, size_t len, uin
     return;
   }
 
+  if (type == PKT_ACK) note_answer(f, now_ms);
+
   if (type == PKT_SOS && f.hdr.hops == 0 && !near_caller(f.hdr.src)) {
     memmove(near_callers_, near_callers_ + 1, sizeof near_callers_ - sizeof near_callers_[0]);
     near_callers_[3] = f.hdr.src;
@@ -256,6 +258,12 @@ void BoatNode::handle_signed(const Frame& f, const uint8_t* buf, size_t len, uin
   // Leave the channel to it for a moment. Not again within 10 s, so that no number of calls silences the fleet.
   if (type == PKT_SOS && (!hushed_ || now_ms - hush_from_ms_ >= SOS_HUSH_EVERY_MS)) hush(now_ms);
 
+  // Land has it, if the call is from before its answer. Not when the caller's clock is so far off that its next calls
+  // would look like that too, nor when it has none.
+  if (type == PKT_SOS)
+    for (const auto& a : answered_)
+      if (a.at && f.hdr.ts && f.hdr.ts <= a.at && a.at - f.hdr.ts < SOS_CALL_GAP_S && call_answered(buf, a.src, a.seq)) return;
+
   // Someone else's SOS / ACK / CANCEL: repeat it once, after a short random wait.
   // Relays never check signatures (they don't have the key); land does.
   uint32_t jitter;
@@ -266,6 +274,18 @@ void BoatNode::handle_signed(const Frame& f, const uint8_t* buf, size_t len, uin
     jitter = rand_range(JITTER_ACK_MIN_MS, JITTER_ACK_MAX_MS);
   }
   repeats_.schedule(buf, len, f.hdr.src, key, type, now_ms, jitter, limit);
+}
+
+// Land has answered an SOS. Each copy of the answer that comes by drops a repeat that is still waiting, and calls
+// made before the first one needn't be repeated any more. See call_answered for what this never stops.
+void BoatNode::note_answer(const Frame& f, uint32_t now_ms) {
+  if (!is_gateway_addr(f.hdr.src)) return;
+  repeats_.answered(f.ack_src, f.ack_seq);
+  txq_.answered(f.ack_src, f.ack_seq);
+  for (const auto& a : answered_) if (a.at && a.src == f.ack_src && a.seq == f.ack_seq) return;
+  if (!have_time_) return;
+  answered_[answered_next_] = {f.ack_src, f.ack_seq, unix_now(now_ms)};
+  answered_next_ = (answered_next_ + 1) % ANSWERS_KEPT;
 }
 
 void BoatNode::hush(uint32_t now_ms) { hush_ = hushed_ = true; hush_from_ms_ = now_ms; }
@@ -450,6 +470,7 @@ void BoatNode::send_location(uint32_t now_ms, uint32_t room_ms) {
 }
 
 size_t BoatNode::peek_tx(uint8_t* out, uint32_t now_ms) {
+  peeked_ms_ = now_ms;
   if (!txq_.empty() && txq_.top_prio() == PRIO_LOCATION && (int32_t)(now_ms - loc_latest_ms_) > 0) {
     txq_.drop(PRIO_LOCATION);
     stats_.slot_missed++;
@@ -462,7 +483,7 @@ size_t BoatNode::peek_tx(uint8_t* out, uint32_t now_ms) {
 bool BoatNode::tx_anyway(uint8_t busy_checks) const {
   switch (txq_.top_prio()) {
     case PRIO_LOCATION: return dropped_ >= LOCATION_DROPS_MAX;     // else its slot runs out first
-    case PRIO_REPEAT:   return busy_checks >= LBT_MAX_TRIES_REPEAT;
+    case PRIO_REPEAT:   return busy_checks >= LBT_MAX_TRIES_REPEAT || peeked_ms_ - txq_.top_since() >= REPEAT_WAIT_MAX_MS;
     default:            return busy_checks >= LBT_MAX_TRIES;
   }
 }
@@ -502,7 +523,7 @@ void BoatNode::tick(uint32_t now_ms) {
 
   // Repeats for others.
   for (size_t len; (len = repeats_.poll(now_ms, buf)) != 0;) {
-    txq_.push(PRIO_REPEAT, buf, len);
+    txq_.push(PRIO_REPEAT, buf, len, now_ms);
     stats_.tx_repeat++;
   }
 

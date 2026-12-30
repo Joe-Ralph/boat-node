@@ -290,3 +290,8 @@ bool bump_hops(uint8_t* buf, size_t len) {
   buf[len - 1] = c >> 8;
   return true;
 }
+
+bool call_answered(const uint8_t* buf, uint16_t src, uint16_t seq) {
+  const bool has_time = buf[8] | buf[9] | buf[10] | buf[11];
+  return buf[2] == PKT_SOS && has_time && (buf[4] | buf[5] << 8) == src && (buf[6] | buf[7] << 8) == seq && buf[OFF_TTL] == MESH_TTL_DEFAULT;
+}

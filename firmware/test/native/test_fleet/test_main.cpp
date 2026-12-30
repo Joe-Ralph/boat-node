@@ -512,6 +512,105 @@ void test_sos_from_a_boat_nobody_hears_at_first() {
   TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[1].sos_phase());
 }
 
+// One boat between a caller and land. It hears a call made at `call_ts` at 100 s, and just then (or `answer_s` before it)
+// an answer to that boat's SOS. Does it pass the call on?
+static bool passes_on(uint32_t call_ts, uint32_t answer_s = 0, uint16_t answer_from = GW_SRC, uint8_t ttl = MESH_TTL_DEFAULT,
+                      uint16_t answer_seq = 7, bool answered_again = false) {
+  constexpr uint32_t T0 = 1766220000;
+  BoatNode b;
+  BoatConfig c; c.src = 100; Sim::key_of(c.src, c.key);
+  b.begin(c, 0);
+  b.set_unix_time(T0, 0);
+  uint8_t key[16], call[MAX_FRAME_LEN], answer[MAX_FRAME_LEN], out[MAX_FRAME_LEN];
+  Sim::key_of(200, key);
+  Header h; h.type = PKT_SOS; h.src = 200; h.seq = 7; h.ts = call_ts ? T0 + call_ts : 0; h.ttl = ttl;
+  const size_t n = encode_sos(key, h, Location{}, 0, 0, call);
+  Header a; a.type = PKT_ACK; a.src = answer_from; a.seq = 1; a.ts = T0 + 9999;
+  const size_t m = encode_ack(key, a, 200, answer_seq, SOS_RECEIVED, answer);
+  for (uint32_t t = 0; t < 115000; t += 10) {
+    if (t == 100000) b.on_rx(call, n, 5, t);
+    if (t == 100010 - answer_s * 1000) b.on_rx(answer, m, 5, t);
+    if (answered_again && t == 100010) { answer[6] ^= 1; bump_hops(answer, m); b.on_rx(answer, m, 5, t); }   // another frame
+    b.tick(t);
+    while (b.peek_tx(out, t)) { if (out[2] == PKT_SOS) return true; b.tx_done(); }
+  }
+  return false;
+}
+void test_an_answered_call_is_not_passed_on() {
+  TEST_ASSERT_FALSE(passes_on(99));                                        // heard while our repeat waited
+  TEST_ASSERT_FALSE(passes_on(95, 3));                                     // the answer came round quicker than the call
+  TEST_ASSERT_FALSE(passes_on(99, 12, GW_SRC, MESH_TTL_DEFAULT, 7, true)); // its second call, and more answers are about
+  TEST_ASSERT_TRUE(passes_on(99, 0, GW_SRC, MESH_TTL_DEFAULT, 6));         // the answer to another SOS of that boat
+}
+// Boats can't check an answer. The worst that forged ones can do is to stop the first two calls.
+void test_an_answer_never_silences_a_caller() {
+  TEST_ASSERT_TRUE(passes_on(99, 12));                                     // its next call: no answer has got there
+  TEST_ASSERT_TRUE(passes_on(99, 0, GW_SRC, MESH_TTL_MAX));                // called twice in vain: whatever anyone says
+  TEST_ASSERT_TRUE(passes_on(99, 12, GW_SRC, MESH_TTL_MAX, 7, true));      // and however often
+  TEST_ASSERT_TRUE(passes_on(99, 12, GW_SRC, 4, 7, true));                 // older firmware, whose later calls say no more
+  TEST_ASSERT_TRUE(passes_on(60, 12));                                     // a clock 40 s behind: its new calls look old
+  TEST_ASSERT_TRUE(passes_on(0));                                          // no time in the call: it can't be told from the next
+  TEST_ASSERT_TRUE(passes_on(99, 0, 300));                                 // not from land's address
+}
+
+// A caller one step out, and someone beside the boat between who answers in land's name all the time.
+static uint32_t land_has_it_after_s(int8_t battery, uint32_t clock_behind_s) {
+  Sim s;
+  s.setup(2);
+  s.gps_boats = 1;
+  s.both(0, GW, true);
+  s.both(0, 1, true);
+  s.run_s(120);
+  s.boats[1].set_battery(battery);
+  s.boats[1].set_unix_time(1766220000 + s.t / 1000 - clock_behind_s, s.t);
+  s.boats[1].trigger_sos(0, 0, s.t);
+  uint8_t key[16] = {}, buf[MAX_FRAME_LEN];
+  for (uint16_t i = 0; i < 400; ++i) {
+    if (s.land_sos) return i;
+    Header a; a.type = PKT_ACK; a.src = GW_SRC; a.seq = 1000 + i; a.ts = 1766220000 + s.t / 1000;
+    const size_t n = encode_ack(key, a, Sim::src_of(1), s.boats[1].sos_seq(), SOS_RECEIVED, buf);
+    s.boats[0].on_rx(buf, n, 5, s.t);
+    s.run_s(1);
+  }
+  return 9999;
+}
+void test_forged_answers_hold_a_call_back_for_less_than_a_minute() {
+  TEST_ASSERT_TRUE(land_has_it_after_s(80, 0) <= 50);
+  TEST_ASSERT_TRUE(land_has_it_after_s(5, 0) <= 50);
+  TEST_ASSERT_TRUE(land_has_it_after_s(80, 3600) <= 50);
+}
+
+// 16 boats call within a second. The boat between passes every call on, and on a channel that is never
+// free it stops waiting after 10 s.
+void test_a_crowd_of_callers_gets_through_one_boat() {
+  for (int busy = 0; busy < 2; ++busy) {
+    BoatNode b;
+    BoatConfig c; c.src = 7;
+    b.begin(c, 0);
+    uint8_t call[MAX_FRAME_LEN], out[MAX_FRAME_LEN];
+    std::set<uint16_t> passed;
+    uint8_t tries = 0;
+    uint32_t next = 0, last = 0, sending_until = 0;
+    for (uint32_t t = 0; t < 60000; t += 10) {
+      if (t < 800 && t % 50 == 0) {
+        Header h; h.type = PKT_SOS; h.src = 300 + t / 50; h.seq = 1; h.ts = 1766220000; h.ttl = MESH_TTL_DEFAULT;
+        b.on_rx(call, encode_sos(c.key, h, Location{}, 0, 0, call), 5, t);
+      }
+      b.tick(t);
+      if (t < sending_until || (int32_t)(t - next) < 0) continue;
+      const size_t n = b.peek_tx(out, t);
+      if (!n) continue;
+      if (busy && !b.tx_anyway(tries)) { ++tries; next = t + b.tx_backoff_ms(); continue; }
+      tries = 0;
+      if (out[2] == PKT_SOS) { passed.insert(out[4] | out[5] << 8); last = t; }
+      b.tx_done();
+      sending_until = t + airtime_ms(n);
+    }
+    TEST_ASSERT_EQUAL(16, passed.size());
+    TEST_ASSERT_TRUE(last < (busy ? 20000u : 8000u));
+  }
+}
+
 void test_without_a_clock_boats_send_at_random() {
   Sim& s = *sim;
   s.setup(2);
@@ -568,6 +667,10 @@ int main(int, char**) {
   RUN_TEST(test_nor_does_one_without_the_time);
   RUN_TEST(test_a_boat_as_far_out_carries_when_the_way_in_is_one_way);
   RUN_TEST(test_sos_from_a_boat_nobody_hears_at_first);
+  RUN_TEST(test_an_answered_call_is_not_passed_on);
+  RUN_TEST(test_an_answer_never_silences_a_caller);
+  RUN_TEST(test_forged_answers_hold_a_call_back_for_less_than_a_minute);
+  RUN_TEST(test_a_crowd_of_callers_gets_through_one_boat);
   RUN_TEST(test_without_a_clock_boats_send_at_random);
   RUN_TEST(test_restart_does_not_repeat_sequence_numbers);
   return UNITY_END();

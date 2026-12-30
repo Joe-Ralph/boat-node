@@ -18,6 +18,9 @@ public:
   // Another copy of (src, seq, type) was overheard.
   void heard(uint16_t src, uint16_t seq, uint8_t type);
 
+  // Land has answered this SOS: no need to repeat it.
+  void answered(uint16_t src, uint16_t seq);
+
   // If a frame is due, copy it to out and return its length; else 0.
   size_t poll(uint32_t now_ms, uint8_t* out);
 

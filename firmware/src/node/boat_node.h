@@ -121,6 +121,9 @@ private:
   uint8_t  hop_heard_[MAX_STEPS] = {};
   bool     seq_seeded_ = false;
   uint16_t near_callers_[4] = {};      // boats whose SOS we heard from themselves, newest last
+  struct Answered { uint16_t src, seq; uint32_t at; } answered_[ANSWERS_KEPT] = {};   // when we first heard land answer which SOS
+  uint8_t  answered_next_ = 0;
+  uint32_t peeked_ms_ = 0;             // when peek_tx was last asked
   bool     have_time_ = false;
   uint32_t unix_at_ms_ = 0;
   uint32_t unix_base_ = 0;
@@ -142,6 +145,7 @@ private:
   uint8_t  gw_hops(uint32_t now_ms) const;
   uint8_t  rank(uint32_t now_ms) const;
   bool     near_caller(uint16_t src) const;
+  void     note_answer(const Frame& f, uint32_t now_ms);
   void     hush(uint32_t now_ms);
   void     handle_beacon(const Frame& f, size_t len, float snr_db, uint32_t now_ms);
   void     handle_location(const Frame& f, uint32_t now_ms);
