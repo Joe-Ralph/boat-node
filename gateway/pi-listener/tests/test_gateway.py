@@ -199,6 +199,20 @@ class LogicTests(unittest.TestCase):
             g._note(200 + s, 4, False, 2000)
         self.assertEqual(code(2010), 1)                        # 30 s
 
+    def test_other_pis_turns_leave_room_for_fewer_boats(self):
+        most = lambda k, code: max(n for n in range(400) if p.cycle_for(n, 1, k) <= code)
+        self.assertEqual([most(k, 1) for k in range(4)], [54, 52, 48, 44])     # with no room left some boats could never get through
+        self.assertEqual([most(k, 4) for k in range(4)], [216, 216, 208, 200])
+        g = GatewayLogic(0xFFF0)
+        for s in range(52):
+            g._note(s + 1, 1, True, 0)
+        g.make_beacon(0, 0.3)
+        self.assertEqual(g.cycle, 1)
+        for turn in (1, 2, 3):
+            g.on_frame(p.encode_beacon(0xFFF4 + turn, 1, 29, [], []), 10)          # the numbers of Pis farther up the coast
+        g.make_beacon(30, 30.3)
+        self.assertEqual(g.cycle, 2)
+
     def test_duplicate_not_uploaded_twice(self):
         g = GatewayLogic()
         self.assertTrue(g.on_frame(F["pos_relay_req"], 0)[1])
@@ -286,7 +300,7 @@ class AnswerTests(unittest.TestCase):
         self.assertEqual([round(x) for x, ty in sent if ty == p.ACK], [3, 8, 31])
         self.assertEqual([ty for x, ty in sent if 30 <= x < 31.5], [p.BEACON, p.HAVE, p.ACK])
 
-    def sends(self, src, until, answer_at=3.0, step=0.01):
+    def sends(self, src, until, answer_at=3.0, step=0.01, answers=(F["ack"],), full=False):
         """What a Pi with this address sends, as (start, end, type), when an answer comes from the backend."""
         t = [1766220000.0]
         svc = Service(Config({"BOATNODE_LOG_FRAMES": "0", "BOATNODE_GATEWAY_SRC": hex(src)}), clock=lambda: t[0], wall=lambda: t[0])
@@ -296,12 +310,12 @@ class AnswerTests(unittest.TestCase):
             def sendto(self, data, addr):
                 raw = base64.b64decode(json.loads(data[4:])["txpk"]["data"])
                 at = t[0] - 1766220000
-                sent.append((at, at + p.airtime_ms(len(raw)) / 1000, p.decode(raw).type))
+                sent.append((at, at + p.airtime_ms(len(raw)) / 1000, raw if full else p.decode(raw).type))
         svc.transport, svc.downlink_addr = Wire(), ("127.0.0.1", 1)
         svc.on_frame(F["pos_relay_req"], 5.0, -80)
         while t[0] - 1766220000 < until:
             if not given and t[0] - 1766220000 >= answer_at:
-                given.append(svc.queue_tx(F["ack"], front=True))
+                given += [svc.queue_tx(a, front=True) for a in answers]
             svc.tick()
             t[0] += step
         return sent
@@ -323,6 +337,43 @@ class AnswerTests(unittest.TestCase):
                     if ty in (p.BEACON, p.HAVE):
                         self.assertGreaterEqual(start, begin)
                         self.assertLessEqual(end, begin + 1.01)
+
+    def test_several_answers_at_once_from_two_pis(self):
+        """A boat that hears both must get every answer clean at least once, whichever Pi hears from the backend first."""
+        acks = []
+        for src in range(101, 104):
+            b = bytearray(F["ack"])
+            b[14:16] = src.to_bytes(2, "little")
+            b[-2:] = p.crc16_ccitt(bytes(b[:-2])).to_bytes(2, "little")
+            acks.append(bytes(b))
+        for other in (1, 2, 3):
+            for late in range(-5, 6):
+                air = []
+                for turn, at in ((0, 3.0), (other, 3.0 + late / 10)):
+                    air += [x for x in self.sends(0xFFF0 + turn, 13, at, answers=acks, full=True) if x[2][2] == p.ACK]
+                clean = {f[14:16] for i, (a, b, f) in enumerate(air)
+                         if all(b <= c or a >= d for j, (c, d, _) in enumerate(air) if j != i)}
+                self.assertEqual(len(clean), 3, (other, late))
+
+    def test_a_beacon_that_waited_for_the_forwarder_is_dropped(self):
+        for src in (0xFFF0, 0xFFF1, 0xFFF3):
+            t = [1766220000.0]
+            svc = Service(Config({"BOATNODE_LOG_FRAMES": "0", "BOATNODE_GATEWAY_SRC": hex(src)}), clock=lambda: t[0], wall=lambda: t[0])
+            sent = []
+
+            class Wire:
+                def sendto(self, data, addr):
+                    f = p.decode(base64.b64decode(json.loads(data[4:])["txpk"]["data"]))
+                    sent.append((t[0] - 1766220000, f.ts - 1766220000))
+            svc.transport = Wire()
+            while t[0] < 1766220000 + 640:
+                if t[0] >= 1766220000 + 605:
+                    svc.downlink_addr = ("127.0.0.1", 1)
+                svc.tick()
+                t[0] += 0.05
+            self.assertTrue(sent)
+            for at, ts in sent:
+                self.assertLess(abs(at - ts), 1.5, hex(src))
 
     def test_a_call_from_far_out_gets_its_answer_back_and_into_the_backend(self):
         up, sent = [], []
@@ -383,6 +434,27 @@ class UplinkTests(unittest.TestCase):
             tx = u.flush(now=1000)
             self.assertEqual(tx, [bytes.fromhex("abcd")])
             self.assertEqual([f["raw"] for f in sent], [F["pos_relay_req"].hex(), F["sos"].hex()])
+            self.assertEqual(u.pending(), 0)
+
+
+class SpoolTests(unittest.TestCase):
+    def test_half_a_line_does_not_hold_up_what_comes_after(self):
+        posts = []
+
+        def opener(req, timeout):
+            posts.append([f["raw"] for f in json.loads(req.data)["frames"]])
+            return _Resp({"tx": ["abcd"] if F["sos"].hex() in posts[-1] else []})
+        with tempfile.TemporaryDirectory() as d:
+            spool = Path(d, "s.jsonl")
+            u = Uplink("https://example.invalid/", "t", "gw", 0xFFF0, str(spool), opener=opener)
+            u.enqueue(F["pos_relay_req"], 5.0, -80, 1.0)
+            with spool.open("ab") as fh:
+                fh.write(b'{"raw": "ba03\xff\n\n[1]\n{"raw": "ba0301')           # the power went, twice
+            u.enqueue(F["sos"], 4.0, -90, 2.0)                                # lands on the end of half a line
+            u.enqueue(F["cancel"], 4.0, -90, 3.0)
+            with self.assertLogs("boatnode_gw", "WARNING"):
+                self.assertEqual(u.flush(now=1000), [bytes.fromhex("abcd")])
+            self.assertEqual(posts, [[F["pos_relay_req"].hex(), F["sos"].hex(), F["cancel"].hex()]])
             self.assertEqual(u.pending(), 0)
 
 

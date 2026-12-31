@@ -84,6 +84,7 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
   switch (f.hdr.type) {
     case PKT_BEACON: handle_beacon(f, len, snr_db, now_ms); break;
     case PKT_HAVE:
+      if (is_gateway_addr(f.hdr.src)) link_.on_gateway_heard(now_ms, f.hdr.src);
       if (!cycle_code_of(f.hdr.flags) || cycle_code_of(f.hdr.flags) > CYCLE_CODE_MAX) break;
       relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have, f.hdr.src);
       if (seq_seeded_ && (uint16_t)(f.hdr.seq - loc_seq_) < cycle_blocks(cycle_code_of(f.hdr.flags)) && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
@@ -321,7 +322,23 @@ void BoatNode::plan_own_slot(uint32_t now_ms) {
   const int64_t utc = clock_.utc(now_ms), cyc = cycle_ms(cycle_);
   next_slot_utc_ = utc - utc % cyc + slot_start_ms(slot_);
   if (next_slot_utc_ + SLOT_LEAD_MS <= utc) next_slot_utc_ += cyc;
-  next_extra_ = next_relay_ = false;
+  next_extra_ = next_relay_ = next_away_ = false;
+}
+
+// Our slot is one that a Pi may send its beacon in. We would never hear it there, and drown it for the boats around
+// us. So now and then send elsewhere in the next cycle and listen in our own slot.
+bool BoatNode::plan_away(uint32_t now_ms) {
+  const uint16_t count = cycle_slots(cycle_), from = (uint16_t)rand_range(0, count - 1);
+  for (uint16_t i = 0; i < count; ++i) {
+    const uint16_t s = (from + i * 37u) % count;
+    if (slot_turn(s) || !map_.free(s, now_ms, cycle_)) continue;
+    const int64_t utc = clock_.utc(now_ms), cyc = cycle_ms(cycle_);
+    next_slot_utc_ = utc - utc % cyc + cyc + slot_start_ms(s);
+    next_extra_ = next_away_ = true;
+    next_relay_ = false;
+    return true;
+  }
+  return false;
 }
 
 // One send in a slot nobody was heard in, some time in the next `within_ms`.
@@ -344,7 +361,7 @@ bool BoatNode::plan_free_slot(uint32_t now_ms, uint32_t within_ms) {
   if (!found_at) return false;
   next_slot_utc_ = found_at;
   next_extra_ = true;
-  next_relay_ = false;
+  next_relay_ = next_away_ = false;
   return true;
 }
 
@@ -390,6 +407,7 @@ void BoatNode::location_timer(uint32_t now_ms) {
   const uint32_t rest = cycle_ms(cycle_) * 3 / 4;
   if (late > (int64_t)SLOT_MS / 3 || hush_) {      // the radio was busy, or someone calls SOS: try once more later
     stats_.slot_missed++;
+    if (next_away_) next_away_ = false;            // then in our own slot after all, still to come or in the next cycle
     if (extra || !plan_free_slot(now_ms, rest)) plan_own_slot(now_ms);
     return;
   }
@@ -403,6 +421,7 @@ void BoatNode::location_timer(uint32_t now_ms) {
   }
   if (next_relay_ && relays_.pending(now_ms) < RELAY_SPARE_AT - 1) { plan_own_slot(now_ms); return; }   // others were quicker
   loc_extra_ = extra;
+  const bool away = next_away_;
   send_location(now_ms, SLOT_MS - (uint32_t)late);
 
   // More neighbours waiting than one frame holds: another frame in a slot no
@@ -412,7 +431,13 @@ void BoatNode::location_timer(uint32_t now_ms) {
     next_relay_ = true;
     return;
   }
+  if (!extra && slot_turn(slot_) && ++in_turn_ >= LISTEN_IN_TURN_EVERY && plan_away(now_ms)) { in_turn_ = 0; return; }
   plan_own_slot(now_ms);
+  // That send stood for the one in our own slot: there we listen this time.
+  if (away) {
+    const int64_t cyc = cycle_ms(cycle_), utc = clock_.utc(now_ms);
+    if (next_slot_utc_ / cyc == utc / cyc) next_slot_utc_ += cyc;
+  }
 }
 
 // Counts up with time (one per 30 s), so a boat that restarts goes on from

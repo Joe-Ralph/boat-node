@@ -30,6 +30,9 @@ public:
   // names, 0 if none.
   void on_beacon(uint32_t now_ms, uint16_t gw, float snr_db, bool direct, bool direct_self, bool relayed_self, uint8_t cycle = 0);
 
+  // Another frame from this Pi: enough to know that it is there, and when it sends.
+  void on_gateway_heard(uint32_t now_ms, uint16_t gw) { row(gw, now_ms).seen_ms = now_ms; }
+
   // We overheard a neighbour's RELAY frame that carries our location.
   void on_relay_receipt(uint32_t now_ms);
 
@@ -68,10 +71,11 @@ public:
 private:
   struct Gateway {
     uint16_t src = 0;                 // 0: free
-    bool     good = false, listed = false;
+    bool     beacon = false, good = false, listed = false;
     uint8_t  cycle = 0;
     float    snr_avg = 0;
-    uint32_t good_ms = 0, any_ms = 0, listed_ms = 0;
+    uint32_t good_ms = 0, any_ms = 0, listed_ms = 0, cycle_ms = 0;
+    uint32_t seen_ms = 0;             // any frame from it; any_ms: a beacon
   };
   Gateway  gw_[GATEWAYS_KEPT];
   uint32_t last_receipt_ms_ = 0;

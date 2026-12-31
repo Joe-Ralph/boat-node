@@ -1,12 +1,15 @@
 #include "mesh/link_state.h"
 #include "mesh/slots.h"
 
+static constexpr uint32_t FORGOTTEN_MS = 60u * 60u * 1000u;
+
 // This Pi's row, else a free one, else that of the Pi not heard for longest. One we are in range of stays.
 LinkState::Gateway& LinkState::row(uint16_t gw, uint32_t now_ms) {
   Gateway* r = nullptr;
+  for (auto& g : gw_) if (g.src && g.src != gw && now_ms - g.seen_ms > FORGOTTEN_MS) g = Gateway{};     // or its times would wrap
   for (auto& g : gw_) {
     if (g.src == gw) return g;
-    if (!r || (r->src && (!g.src || (in(g, now_ms) == in(*r, now_ms) ? (int32_t)(g.any_ms - r->any_ms) < 0 : in(*r, now_ms))))) r = &g;
+    if (!r || (r->src && (!g.src || (in(g, now_ms) == in(*r, now_ms) ? (int32_t)(g.seen_ms - r->seen_ms) < 0 : in(*r, now_ms))))) r = &g;
   }
   *r = Gateway{};
   r->src = gw;
@@ -15,8 +18,9 @@ LinkState::Gateway& LinkState::row(uint16_t gw, uint32_t now_ms) {
 
 void LinkState::on_beacon(uint32_t now_ms, uint16_t gw, float snr_db, bool direct, bool direct_self, bool relayed_self, uint8_t cycle) {
   Gateway& g = row(gw, now_ms);
-  g.any_ms = now_ms;
-  if (cycle) g.cycle = cycle;
+  g.any_ms = g.seen_ms = now_ms;
+  g.beacon = true;
+  if (cycle) { g.cycle = cycle; g.cycle_ms = now_ms; }
   if (direct && snr_db >= BEACON_SNR_MIN_DB) {
     g.snr_avg = ok(g, now_ms) ? (g.snr_avg + snr_db) / 2 : snr_db;
     g.good_ms = now_ms;
@@ -52,7 +56,7 @@ bool LinkState::strong(uint32_t now_ms) const {
 }
 
 bool LinkState::heard_land(uint32_t now_ms) const {
-  for (const auto& g : gw_) if (g.src && now_ms - g.any_ms <= LISTED_WINDOW_MS) return true;
+  for (const auto& g : gw_) if (g.beacon && now_ms - g.any_ms <= LISTED_WINDOW_MS) return true;
   return false;
 }
 
@@ -79,11 +83,11 @@ bool LinkState::last_confirmed(uint32_t* at_ms) const {
 
 uint8_t LinkState::cycle(uint32_t now_ms) const {
   uint8_t c = 0;
-  for (const auto& g : gw_) if (g.src && g.cycle > c && now_ms - g.any_ms <= CYCLE_KEPT_MS) c = g.cycle;
+  for (const auto& g : gw_) if (g.src && g.cycle > c && now_ms - g.cycle_ms <= CYCLE_KEPT_MS) c = g.cycle;
   return c;
 }
 
 bool LinkState::turn_heard(uint8_t turn, uint32_t now_ms) const {
-  for (const auto& g : gw_) if (g.src && turn_of(g.src) == turn && now_ms - g.any_ms <= TURN_KEPT_MS) return true;
+  for (const auto& g : gw_) if (g.src && turn_of(g.src) == turn && now_ms - g.seen_ms <= TURN_KEPT_MS) return true;
   return false;
 }

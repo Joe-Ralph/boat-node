@@ -43,10 +43,15 @@ constexpr uint8_t cycle_code_of(uint8_t flags) { return (flags & FLAG_CYCLE_MASK
 constexpr uint8_t cycle_flags(uint8_t code)    { return (uint8_t)(code << FLAG_CYCLE_SHIFT); }
 
 // How long the cycle should be for this many boats. `now` keeps it from flapping at the edges.
-inline uint8_t cycle_for(uint16_t boats, uint8_t now) {
+// turns: how many Pis about have one of the turns at the end of the block. Each takes two of the boats' slots.
+inline uint8_t cycle_for(uint16_t boats, uint8_t now, uint8_t turns = 0) {
+  const uint16_t room = SLOTS_PER_BLOCK - 2 * turns - 1, per_block = room < BOATS_PER_BLOCK ? room : BOATS_PER_BLOCK;
+  // With one block and hardly a free slot in it, the boats whose own slot is in a Pi's turn never get through, so land
+  // can't count them either: go to two blocks while some room is left.
+  const auto fits = [&](uint8_t code) { return CYCLE_BLOCKS[code] * per_block - (code == 1 ? 2 * turns : 0); };
   uint8_t c = 1;
-  while (c < CYCLE_CODE_MAX && boats > CYCLE_BLOCKS[c] * BOATS_PER_BLOCK) ++c;
-  if (c < now && boats > CYCLE_BLOCKS[now - 1] * BOATS_PER_BLOCK * 9u / 10u) c = now;
+  while (c < CYCLE_CODE_MAX && boats > fits(c)) ++c;
+  if (c < now && boats > fits(now - 1) * 9 / 10) c = now;
   return c;
 }
 

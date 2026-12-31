@@ -27,7 +27,8 @@ DROPS_KEPT = 24
 
 SEND_DELAY_S = 0.15         # a boat's send starts this long after its slot does: lead, late GPS sentence, channel check
 ANSWER_AGAIN_S = 4.5        # a call's repeats last about 4 s and can drown the first answer
-ANSWER_TURN_S = 0.25        # other Pis get the same answer at the same moment: each sends it this much after the one before
+ANSWER_TURN_S = 0.25        # other Pis get the same answer at the same moment: each sends it this much after the one before,
+ANSWER_AGAIN_TURN_S = 1.0   # and the second time so much more, so that two copies that met don't meet again
 
 
 class Config:
@@ -184,7 +185,7 @@ class Service:
                 self.answers_soon.append((now + wait, frame))
             else:
                 self.tx_queue.insert(0, frame)
-            self.answers_soon.append((now + wait + ANSWER_AGAIN_S, frame))
+            self.answers_soon.append((now + wait + ANSWER_AGAIN_S + ANSWER_AGAIN_TURN_S * self.logic.turn, frame))
             self.answers_soon.sort(key=lambda a: a[0])
             self.answers_again.append(frame)
         else:
@@ -204,10 +205,14 @@ class Service:
         self.next_tx_at = now + p.airtime_ms(len(frame)) / 1000 + 0.15
 
     def in_turn(self, frame: bytes) -> bool:
-        at = (self.wall() + self.clock_shift) % p.BLOCK_S
-        if self.logic.turn == 0:
+        """Is it still this beacon's or map's own moment? Its time says which block it was made in: boats set their clocks by it."""
+        utc = self.wall() + self.clock_shift
+        at, turn = utc % p.BLOCK_S, self.logic.turn
+        if int.from_bytes(frame[8:12], "little") // p.BLOCK_S != utc // p.BLOCK_S:
+            return False
+        if turn == 0:
             return at <= p.LAND_WINDOW_S
-        return at + p.airtime_ms(len(frame)) / 1000 <= p.turn_end_s(self.logic.turn)
+        return p.beacon_at_s(turn) - 0.05 <= at and at + p.airtime_ms(len(frame)) / 1000 <= p.turn_end_s(turn)
 
     def tick(self) -> None:
         if self.uplink.assigned not in (None, self.logic.gw_src):

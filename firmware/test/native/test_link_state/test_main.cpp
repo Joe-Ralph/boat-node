@@ -1,5 +1,6 @@
 #include <unity.h>
 #include "mesh/link_state.h"
+#include "mesh/slots.h"
 
 static const float GOOD = 0.0f, WEAK = -11.0f;
 
@@ -126,6 +127,50 @@ void test_more_pis_than_a_boat_keeps_track_of() {
   }
 }
 
+// A cycle that a Pi no longer names is not kept alive by its other beacons.
+void test_a_cycle_no_longer_named_runs_out() {
+  LinkState l;
+  l.on_beacon(0, PI_B, GOOD, true, false, false, 6);
+  for (uint32_t t = 30000; t <= CYCLE_KEPT_MS + 30000; t += 30000) {
+    l.on_beacon(t, PI_B, GOOD, true, false, false, 0);
+    l.on_beacon(t + 1000, PI_A, GOOD, true, false, false, 1);
+  }
+  TEST_ASSERT_EQUAL(1, l.cycle(CYCLE_KEPT_MS + 31000));
+}
+
+// A Pi heard long ago must not count as new again when the milliseconds have gone half way round.
+void test_after_weeks_an_old_pi_stays_old() {
+  LinkState l;
+  beacon(l, 1000, GOOD, true, false, PI_B);
+  const uint32_t weeks = 0x80000000u + 60000u;
+  uint32_t at = 0;
+  for (uint32_t t = 0; t < weeks; t += weeks / 64) beacon(l, t, GOOD, true, false, PI_A);
+  beacon(l, weeks, GOOD, true, false, PI_A);
+  TEST_ASSERT_TRUE(l.last_listed(&at));
+  TEST_ASSERT_EQUAL(weeks, at);
+  TEST_ASSERT_FALSE(l.listing_old(weeks));
+}
+
+// Another frame than a beacon shows when a Pi sends, not that it can be relied on.
+void test_a_map_shows_the_turn_only() {
+  LinkState l;
+  l.on_gateway_heard(1000, PI_B);
+  TEST_ASSERT_TRUE(l.turn_heard(1, 2000));
+  TEST_ASSERT_FALSE(l.heard_land(2000));
+  TEST_ASSERT_FALSE(l.beacon_ok(2000));
+}
+
+// Same numbers as the Pi listener's test: one Pi alone keeps 54 boats on 30 s.
+void test_other_pis_turns_leave_room_for_fewer_boats() {
+  const uint16_t one[4] = {54, 52, 48, 44}, four[4] = {216, 216, 208, 200};
+  for (uint8_t turns = 0; turns < 4; ++turns) {
+    TEST_ASSERT_EQUAL(1, cycle_for(one[turns], 1, turns));
+    TEST_ASSERT_EQUAL(2, cycle_for(one[turns] + 1, 1, turns));
+    TEST_ASSERT_EQUAL(4, cycle_for(four[turns], 1, turns));
+    TEST_ASSERT_EQUAL(5, cycle_for(four[turns] + 1, 1, turns));
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_starts_isolated);
@@ -142,6 +187,10 @@ int main(int, char**) {
   RUN_TEST(test_goes_by_the_longest_cycle_of_the_pis_it_hears);
   RUN_TEST(test_a_pi_not_heard_for_ten_minutes_loses_its_turn);
   RUN_TEST(test_more_pis_than_a_boat_keeps_track_of);
+  RUN_TEST(test_a_cycle_no_longer_named_runs_out);
+  RUN_TEST(test_after_weeks_an_old_pi_stays_old);
+  RUN_TEST(test_other_pis_turns_leave_room_for_fewer_boats);
+  RUN_TEST(test_a_map_shows_the_turn_only);
   return UNITY_END();
 }
 

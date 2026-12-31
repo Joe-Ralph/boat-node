@@ -113,6 +113,8 @@ private:
   uint16_t clash_src_ = 0;             // heard once in our slot
   bool     clash_checked_ = false;     // we listened there since
   uint8_t  cycles_sent_ = 0;
+  uint8_t  in_turn_ = 0;               // sends in a slot that a Pi may use, since we last listened there
+  bool     next_away_ = false;         // the next send is instead of the one in our own slot
   uint32_t hush_from_ms_ = 0;
   bool     hush_ = false;              // now
   bool     hushed_ = false;            // ever, so hush_from_ms_ counts
@@ -142,6 +144,7 @@ private:
   bool     plan_free_slot(uint32_t now_ms, uint32_t within_ms);
   void     move_slot(uint32_t now_ms);
   bool     lands_slot(uint16_t slot, uint32_t now_ms) const;
+  bool     plan_away(uint32_t now_ms);
   void     set_cycle(uint8_t code, bool from_land, uint32_t now_ms);
   void     note_boat(const Frame& f, size_t len, float snr_db, uint32_t now_ms);
   uint8_t  gw_hops(uint32_t now_ms) const;

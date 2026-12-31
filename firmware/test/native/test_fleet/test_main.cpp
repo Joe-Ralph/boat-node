@@ -90,8 +90,9 @@ struct Sim {
     if (from < GW && (buf[2] == PKT_POS || buf[2] == PKT_RELAY || buf[2] == PKT_PACK)) sent_locations.push_back({from, t, airtime_ms(len)});
   }
   void deliver(int from, const uint8_t* buf, size_t len) {
+    const uint32_t began = t - airtime_ms(len);
     for (int to = 0; to < n; ++to)
-      if (to != from && link[from][to]) boats[to].on_rx(buf, len, 0.0f, t);
+      if (to != from && link[from][to] && (int32_t)(busy_until[to] - began) <= 0) boats[to].on_rx(buf, len, 0.0f, t);   // not while it sent itself
     for (int g = 0; g < n_gw; ++g)
       if (from != GW + g && link[from][GW + g]) gws[g].on_rx(buf, len, 0.0f, t);
   }
@@ -512,6 +513,30 @@ void test_boat_sails_from_one_pi_to_the_next() {
   TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[0].sos_phase());
 }
 
+// A Pi that starts to send in the boat's own slot: the boat is sending just then and never hears it, unless it
+// listens there now and then.
+void test_boat_finds_the_pi_that_sends_in_its_slot() {
+  const uint16_t ids[] = {51 + 57, 53 + 57, 55 + 57};
+  for (int k = 0; k < 3; ++k) {
+    tearDown(); setUp();
+    Sim& s = *sim;
+    s.setup(1, true, 4);
+    s.gps_boats = 1;
+    BoatConfig c; c.src = ids[k]; Sim::key_of(c.src, c.key);
+    s.boats[0].begin(c, 0);
+    s.boats[0].set_journey(true);
+    s.boats[0].set_fix(true, 95000000, 792000000, 200, 9000);
+    s.both(0, GW, true);
+    s.run_s(10 * 60);
+    TEST_ASSERT_EQUAL(ids[k] % 57, s.boats[0].slot() % SLOTS_PER_BLOCK);
+    s.both(0, GW, false);
+    s.both(0, GW + 3 - k, true);                                   // on to the next village, whose Pi has the turn at that slot
+    s.run_s(5 * 60);
+    TEST_ASSERT_TRUE(slot_turn(s.boats[0].slot()) != 3 - k);
+    TEST_ASSERT_EQUAL((int)LinkPhase::IN_RANGE, (int)s.boats[0].link(s.t));
+  }
+}
+
 // Two boats whose ids fall on the same slot notice, and one moves away.
 void test_two_boats_on_one_slot_part() {
   Sim& s = *sim;
@@ -769,6 +794,7 @@ int main(int, char**) {
   RUN_TEST(test_time_from_a_pi_with_a_later_turn);
   RUN_TEST(test_a_pi_that_lacks_a_location_does_not_ask_for_what_another_has);
   RUN_TEST(test_boat_sails_from_one_pi_to_the_next);
+  RUN_TEST(test_boat_finds_the_pi_that_sends_in_its_slot);
   RUN_TEST(test_two_boats_on_one_slot_part);
   RUN_TEST(test_position_from_two_steps_out_reaches_land);
   RUN_TEST(test_position_and_sos_from_six_steps_out);

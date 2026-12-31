@@ -52,12 +52,18 @@ def turn_end_s(turn: int) -> float:
     return BLOCK_S - (turn - 1) * LAND_TURN_S if turn else LAND_WINDOW_S
 
 
-def cycle_for(boats: int, now: int) -> int:
-    """The cycle code for this many boats. `now` keeps it from flapping at the edges."""
+def cycle_for(boats: int, now: int, turns: int = 0) -> int:
+    """The cycle code for this many boats. `now` keeps it from flapping at the edges. `turns`: how many Pis about have
+    one of the turns at the end of the block. Each takes two of the boats' slots."""
+    per_block = min(BOATS_PER_BLOCK, SLOTS_PER_BLOCK - 2 * turns - 1)
+    # With one block and hardly a free slot in it, the boats whose own slot is in a Pi's turn never get through, so land
+    # can't count them either: go to two blocks while some room is left.
+    def fits(code: int) -> int:
+        return CYCLE_BLOCKS[code] * per_block - (2 * turns if code == 1 else 0)
     c = 1
-    while c < CYCLE_MAX and boats > CYCLE_BLOCKS[c] * BOATS_PER_BLOCK:
+    while c < CYCLE_MAX and boats > fits(c):
         c += 1
-    if c < now and boats > CYCLE_BLOCKS[now - 1] * BOATS_PER_BLOCK * 0.9:
+    if c < now and boats > fits(now - 1) * 9 // 10:
         c = now
     return c
 

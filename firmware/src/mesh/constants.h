@@ -137,7 +137,7 @@ constexpr uint32_t BEACON_AT_MS           = 300;    // into the window, so boats
 constexpr uint8_t  LAND_TURNS             = 4;
 constexpr uint32_t LAND_TURN_MS           = 1000;
 constexpr uint32_t TURN_BEACON_AT_MS      = 100;    // into such a turn: beacon, map or SOS answer, 850 ms in all
-constexpr uint8_t  GATEWAYS_KEPT          = 4;      // land Pis a boat keeps track of
+constexpr uint8_t  GATEWAYS_KEPT          = 8;      // land Pis a boat keeps track of
 constexpr uint32_t TURN_KEPT_MS           = 10u * 60u * 1000u;   // a Pi not heard for this long: its turn is free for boats
 constexpr uint32_t CYCLE_KEPT_MS          = 5u * 60u * 1000u;    // of the Pis heard this lately the longest cycle holds
 constexpr uint32_t SLOT_MS                = 500;
@@ -147,6 +147,7 @@ constexpr uint8_t  CYCLE_CODE_MAX         = 6;
 constexpr uint8_t  CYCLE_BLOCKS[CYCLE_CODE_MAX + 1] = {0, 1, 2, 3, 4, 6, 8};   // by code: 30, 60, 90, 120, 180, 240 s
 constexpr uint8_t  CYCLE_CODE_DEFAULT     = 4;      // until land or a neighbour has said
 constexpr uint16_t BOATS_PER_BLOCK        = 54;     // up to so many boats for each block of the cycle; 3 slots stay free
+constexpr uint8_t  LISTEN_IN_TURN_EVERY   = 4;      // a boat whose slot is in a Pi's turn leaves it empty so often, or it would never hear that Pi
 constexpr uint32_t SOS_HUSH_MS            = 2500;   // locations wait this long after a new SOS is heard
 constexpr uint32_t SOS_HUSH_EVERY_MS      = 10000;  // but not more often than this
 

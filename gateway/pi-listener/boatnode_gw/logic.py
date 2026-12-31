@@ -21,6 +21,7 @@ SOS_REFORWARD_S = 8.0
 SOS_SAME_CALL_S = 30.0               # the very same frame: the caller only makes sure that someone hears it
 KNOWS_FLEET_S = 300.0                # after a start: every boat has sent by then
 BOAT_KEPT_S = 600.0
+TURN_KEPT_S = 600.0                  # another Pi not heard for this long: its turn is free for boats
 DEDUP_CAP = 256
 
 
@@ -44,6 +45,7 @@ class GatewayLogic:
         self._told = 0               # the longest cycle boats named: after a restart land doesn't know all boats yet
         self._first_at: float | None = None
         self._boats: dict[int, _Boat] = {}
+        self._turns: dict[int, float] = {}        # when another Pi with this turn was last heard
         self.sos_ttl: dict[int, int] = {}         # how many repeats each caller's last SOS was allowed,
         self._sos_ts: dict[int, int] = {}         # and the time in the last one that went to the backend
         self._seen: "OrderedDict[tuple[int, int, int], None]" = OrderedDict()
@@ -62,8 +64,10 @@ class GatewayLogic:
             if key in reasons or len(reasons) < 16:
                 reasons[key] = reasons.get(key, 0) + 1
             return None, False
-        if p.is_gateway(f.src):
-            return f, False                       # another gateway's beacon/ack
+        if p.is_gateway(f.src):                   # another gateway's beacon/ack
+            if f.type in (p.BEACON, p.HAVE):
+                self._turns[p.turn_of(f.src)] = now
+            return f, False
         self.stats["rx"] += 1
         self._told = max(self._told, p.cycle_code(f.flags))
         if self._first_at is None:
@@ -126,7 +130,8 @@ class GatewayLogic:
     def make_beacon(self, now: float, utc: float) -> bytes:
         self.beacon_block = int(utc // p.BLOCK_S)
         self._boats = {s: b for s, b in self._boats.items() if now - b.heard_at <= BOAT_KEPT_S}
-        self.cycle = p.cycle_for(len(self._boats), self.cycle)
+        turns = sum(t == self.turn or now - self._turns.get(t, -1e9) <= TURN_KEPT_S for t in range(1, p.LAND_TURNS))
+        self.cycle = p.cycle_for(len(self._boats), self.cycle, turns)
         if self._first_at is not None and now - self._first_at < KNOWS_FLEET_S:
             self.cycle = max(self.cycle, self._told)
         direct: list[tuple[int, int]] = []

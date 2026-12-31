@@ -59,7 +59,7 @@ class Uplink:
 
     def _trim(self) -> None:
         try:
-            with open(self.spool_path, encoding="utf-8") as fh:
+            with open(self.spool_path, encoding="utf-8", errors="replace") as fh:
                 lines = fh.readlines()
         except FileNotFoundError:
             return
@@ -69,7 +69,7 @@ class Uplink:
 
     def pending(self) -> int:
         try:
-            with open(self.spool_path, encoding="utf-8") as fh:
+            with open(self.spool_path, encoding="utf-8", errors="replace") as fh:
                 return sum(1 for _ in fh)
         except FileNotFoundError:
             return 0
@@ -83,7 +83,7 @@ class Uplink:
         while True:
             with self._lock:
                 try:
-                    with open(self.spool_path, encoding="utf-8") as fh:
+                    with open(self.spool_path, encoding="utf-8", errors="replace") as fh:
                         lines = fh.readlines()
                 except FileNotFoundError:
                     lines = []
@@ -93,16 +93,33 @@ class Uplink:
                     if self._after_post(ok, now):
                         to_tx.extend(tx)
                 return to_tx
-            batch = [json.loads(l) for l in lines[:BATCH_MAX] if l.strip()]
-            ok, tx = self._post(batch)
-            if not self._after_post(ok, now):
-                return to_tx
-            to_tx.extend(tx)
+            # The power can go while a line is being written. Such a line is lost, but must not hold up the ones behind it.
+            lines = lines[:BATCH_MAX]
+            batch = [f for f in map(self._parse, lines) if f]
+            if len(batch) < len(lines):
+                log.warning("%d damaged lines in the spool, left out", len(lines) - len(batch))
+            if batch:
+                ok, tx = self._post(batch)
+                if not self._after_post(ok, now):
+                    return to_tx
+                to_tx.extend(tx)
             with self._lock:
-                with open(self.spool_path, encoding="utf-8") as fh:
+                with open(self.spool_path, encoding="utf-8", errors="replace") as fh:
                     current = fh.readlines()
                 with open(self.spool_path, "w", encoding="utf-8") as fh:
-                    fh.writelines(current[len(batch):])
+                    fh.writelines(current[len(lines):])
+
+    @staticmethod
+    def _parse(line: str) -> dict | None:
+        """A frame from the spool. Half a line can have the next frame, perhaps an SOS, on its end."""
+        for at in (0, line.rfind('{"raw"')):
+            try:
+                f = json.loads(line[at:]) if at >= 0 else None
+                if isinstance(f, dict) and isinstance(f.get("raw"), str):
+                    return f
+            except ValueError:
+                pass
+        return None
 
     def _after_post(self, ok: bool, now: float) -> bool:
         if not ok:

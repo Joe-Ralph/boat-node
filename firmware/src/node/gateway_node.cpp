@@ -47,7 +47,10 @@ uint16_t GatewayNode::boats_heard(uint32_t now_ms) const {
 void GatewayNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_ms) {
   Frame f;
   if (decode(buf, len, &f) != DecOk) return;
-  if (is_gateway_addr(f.hdr.src)) return;               // another gateway's beacon / ack
+  if (is_gateway_addr(f.hdr.src)) {                     // another gateway's beacon / ack
+    if (f.hdr.type == PKT_BEACON || f.hdr.type == PKT_HAVE) turn_ms_[turn_of(f.hdr.src)] = now_ms ? now_ms : 1;
+    return;
+  }
 
   if (cycle_code_of(f.hdr.flags) > cycle_told_ && cycle_code_of(f.hdr.flags) <= CYCLE_CODE_MAX) cycle_told_ = cycle_code_of(f.hdr.flags);
   const bool first = !dedup_.seen_then_insert(f.hdr.src, f.hdr.seq, f.hdr.type);
@@ -114,7 +117,9 @@ void GatewayNode::tick(uint32_t now_ms) {
 
 void GatewayNode::send_beacon(uint32_t now_ms) {
   const uint16_t boats = boats_heard(now_ms);
-  cycle_ = cycle_for(boats, cycle_);
+  uint8_t turns = 0;
+  for (uint8_t t = 1; t < LAND_TURNS; ++t) turns += t == turn_of(src_) || (turn_ms_[t] && now_ms - turn_ms_[t] <= TURN_KEPT_MS);
+  cycle_ = cycle_for(boats, cycle_, turns);
   if (now_ms - begin_ms_ < KNOWS_FLEET_MS && cycle_told_ > cycle_) cycle_ = cycle_told_;
 
   AckRef direct[BEACON_MAX_ACKS], relayed[BEACON_MAX_ACKS];

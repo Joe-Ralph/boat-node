@@ -54,6 +54,7 @@ private:
   uint8_t  cycle_ = 1;
   uint8_t  cycle_told_ = 0;           // the longest cycle boats named: after a restart land doesn't know all boats yet
   uint32_t begin_ms_ = 0;
+  uint32_t turn_ms_[LAND_TURNS] = {};  // when another gateway with this turn was last heard, 0 = never
 
   struct SosSeen { uint16_t src, seq; uint32_t last_ack_ms; bool used; uint32_t ts; };
   SosSeen  sos_[8] = {};
