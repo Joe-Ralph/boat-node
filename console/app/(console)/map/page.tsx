@@ -7,6 +7,7 @@ import { friendlyError } from '@/lib/data/source.ts';
 import { boatState } from '@/lib/status.ts';
 import { clock, dayMonth } from '@/lib/format.ts';
 import FleetMap, { STATE_COLOR, mapBoats, mapGateways, type MapBoat, type MapTrail } from '@/components/FleetMap.tsx';
+import { inVillage } from '@/lib/village.ts';
 import { ErrorNote, PageHead } from '@/components/ui.tsx';
 import type { LogPoint } from '@/lib/types.ts';
 
@@ -15,7 +16,7 @@ const local = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOff
 
 function MapPage() {
   const params = useSearchParams();
-  const { settings, now, source } = useData();
+  const { settings, now, source, village } = useData();
   const v = useFleetView();
   const gws = useGateways();
   const [links, setLinks] = useState(true);
@@ -33,10 +34,13 @@ function MapPage() {
     if (!(a < b)) { setErr('Pick a start before the end.'); return; }
     setBusy(true); setErr(null);
     try {
-      const pts = await source.boatLogs(id ? [id] : null, a, b);
+      const pts = await source.boatLogs(id ? [id] : village ? v.boats.map((x) => x.id) : null, a, b);
       setTrack(pts); setAt(pts.length ? Date.parse(pts[pts.length - 1].recorded_at) : null);
     } catch (e) { setErr(friendlyError(e)); } finally { setBusy(false); }
   };
+  // Another village picked: its boats, not the last one's track.
+  const [trackOf, setTrackOf] = useState(village);
+  if (trackOf !== village) { setTrackOf(village); if (track && !boat) { setTrack(null); setAt(null); } }
   // Arriving from a boat page shows that boat's last 24 hours.
   useEffect(() => {
     const id = params.get('boat');
@@ -48,8 +52,8 @@ function MapPage() {
   }, []);
 
   const shown = useMemo(() => {
-    const gateways = mapGateways(gws.data ?? [], settings, now);
-    if (!track) return { boats: mapBoats(v.boats, settings, now, v.sosBoats), gateways, trails: undefined as MapTrail[] | undefined, range: null };
+    const gateways = mapGateways((gws.data ?? []).filter((g) => inVillage(village, g.village_id)), settings, now);
+    if (!track) return { boats: mapBoats(v.withSos, settings, now, v.sosBoats), gateways, trails: undefined as MapTrail[] | undefined, range: null };
     const byBoat = new Map<string, LogPoint[]>();
     for (const p of track) (byBoat.get(p.boat_id) ?? byBoat.set(p.boat_id, []).get(p.boat_id)!).push(p);
     const ids = [...byBoat.keys()];
@@ -62,16 +66,16 @@ function MapPage() {
       const upto = pts.filter((p) => Date.parse(p.recorded_at) <= t);
       trails.push({ id, color: color(id), points: upto.map((p) => [p.lat, p.lon]) });
       const last = upto[upto.length - 1];
-      const b = v.boats.find((x) => x.id === id);
+      const b = v.all.find((x) => x.id === id);
       if (last) boats.push({ id, name: b?.name ?? 'boat', lat: last.lat, lon: last.lon, color: color(id), sos: false, src: b?.mesh_src_id ?? null,
         viaSrc: null, note: `${clock(last.recorded_at)}${last.via_mesh_src != null ? ', carried' : ''}` });
     }
     return { boats, gateways, trails, range: times.length ? [Math.min(...times), Math.max(...times)] as [number, number] : null };
-  }, [track, at, v, gws.data, settings, now]);
+  }, [track, at, v, gws.data, settings, now, village]);
 
   const counts = useMemo(() => {
     const c: Record<string, number> = {};
-    for (const b of v.boats) { const s = boatState(b, settings, now, v.sosBoats); c[s] = (c[s] ?? 0) + 1; }
+    for (const b of v.withSos) { const s = boatState(b, settings, now, v.sosBoats); c[s] = (c[s] ?? 0) + 1; }
     return c;
   }, [v, settings, now]);
 

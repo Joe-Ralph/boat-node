@@ -21,7 +21,7 @@ from .logic import GatewayLogic
 from .uplink import Uplink
 
 log = logging.getLogger("boatnode_gw")
-VERSION = "0.3.0"
+VERSION = "0.4.0"
 DROPS_KEPT = 24
 
 
@@ -61,8 +61,9 @@ class GatewayProtocol(asyncio.DatagramProtocol):
 class Service:
     def __init__(self, cfg: Config, uplink: Uplink | None = None, clock=time.monotonic, wall=time.time):
         self.cfg = cfg
-        self.logic = GatewayLogic(cfg.gateway_src)
+        self.logic = GatewayLogic(self.kept_number() or cfg.gateway_src)
         self.uplink = uplink or Uplink(cfg.backend_url, cfg.token, cfg.gateway_id, cfg.gateway_src, cfg.spool)
+        self.uplink.gateway_src = self.logic.gw_src
         self.uplink.stats = self.stats
         self.clock, self.wall = clock, wall
         self.started = wall()
@@ -126,8 +127,34 @@ class Service:
             "drops": [{"reason": k[0], "freq": k[1], "datr": k[2], **v}
                       for k, v in sorted(self.drops.items(), key=lambda kv: -kv[1]["last_at"])],
             "config": {"freq_mhz": self.cfg.freq_mhz, "datr": self.cfg.datr, "codr": self.cfg.codr,
-                       "tx_power_dbm": self.cfg.tx_power, "gateway_src": self.cfg.gateway_src},
+                       "tx_power_dbm": self.cfg.tx_power, "gateway_src": self.logic.gw_src},
         }
+
+    # ---------------------------------------------------------------- number
+    # The console can choose this Pi's number, and with it its turn on the radio. It is kept beside the spool for a
+    # start without internet, but only as long as the number in the settings file is still the one it replaced.
+    def number_file(self) -> str:
+        return os.path.join(os.path.dirname(self.cfg.spool) or ".", "number.json")
+
+    def kept_number(self) -> int | None:
+        try:
+            with open(self.number_file(), encoding="utf-8") as fh:
+                kept = json.load(fh)
+            if kept["instead_of"] == self.cfg.gateway_src and p.GATEWAY_MIN <= kept["src"] <= p.GATEWAY_MAX:
+                return int(kept["src"])
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return None
+
+    def take_number(self, src: int) -> None:
+        log.info("the console gave this gateway the number %#06x (it had %#06x)", src, self.logic.gw_src)
+        self.logic.set_number(src)
+        self.uplink.gateway_src = src
+        try:
+            with open(self.number_file(), "w", encoding="utf-8") as fh:
+                json.dump({"instead_of": self.cfg.gateway_src, "src": src}, fh)
+        except OSError as e:
+            log.warning("could not keep the number: %s", e)
 
     def on_frame(self, raw: bytes, snr: float, rssi: float) -> None:
         frame, upload = self.logic.on_frame(raw, self.clock())
@@ -183,6 +210,8 @@ class Service:
         return at + p.airtime_ms(len(frame)) / 1000 <= p.turn_end_s(self.logic.turn)
 
     def tick(self) -> None:
+        if self.uplink.assigned not in (None, self.logic.gw_src):
+            self.take_number(self.uplink.assigned)
         now, utc = self.clock(), self.wall() + self.clock_shift
         # A turn at the end of the block is short: no beacon is made that would then come too late to be sent.
         ready = self.logic.turn == 0 or (not self.tx_queue and now >= self.next_tx_at)
@@ -230,8 +259,12 @@ class Service:
             except asyncio.TimeoutError:
                 pass
             self.flush_now.clear()
-            for frame in await loop.run_in_executor(None, self.uplink.flush):
-                self.queue_tx(frame, front=True)     # signed SOS answers jump the queue
+            try:
+                for frame in await loop.run_in_executor(None, self.uplink.flush):
+                    self.queue_tx(frame, front=True)     # signed SOS answers jump the queue
+            except Exception:                            # one odd line or answer must not end all uploads
+                log.exception("upload failed")
+                await asyncio.sleep(1)
 
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
@@ -239,7 +272,7 @@ class Service:
                                             local_addr=(self.cfg.bind_host, self.cfg.bind_port))
         log.info("listening on %s:%d, mesh %.3f MHz %s, gateway src %#06x",
                  self.cfg.bind_host, self.cfg.bind_port, self.cfg.freq_mhz, self.cfg.datr,
-                 self.cfg.gateway_src)
+                 self.logic.gw_src)
         flusher = asyncio.create_task(self.flush_loop())
         try:
             while True:

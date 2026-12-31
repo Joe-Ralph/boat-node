@@ -8,6 +8,7 @@ import { DemoFleet, demoFleet, demoSource, minuteNow } from './demo.ts';
 import { supabaseSource } from './supabase.ts';
 import { Q, type Query } from './queries.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
+import type { VillagePick } from '../village.ts';
 import type { Me, Settings, Topic } from '../types.ts';
 
 interface Ctx {
@@ -16,9 +17,13 @@ interface Ctx {
   now: number;
   settings: Settings;
   me: Me | null;
+  /** What the village picker shows. Always null (everything they may see) for a village admin. */
+  village: VillagePick;
+  pickVillage: (v: VillagePick) => void;
   bus: { on(cb: (t: Topic) => void): () => void; emit(t: Topic): void };
 }
 
+const VILLAGE_KEY = 'boatnode.village';
 const DataCtx = createContext<Ctx | null>(null);
 
 function makeBus() {
@@ -40,6 +45,15 @@ export function DataProvider({ demo, children }: { demo: boolean; children: Reac
   const [settings, setSettings] = useState<Settings>(() => (source.snapshot?.('settings') as Settings) ?? DEFAULT_SETTINGS);
   const [me, setMe] = useState<Me | null>(() => (source.snapshot?.('me') as Me) ?? null);
 
+  const [picked, setPicked] = useState<VillagePick>(null);
+  // eslint-disable-next-line react-hooks/set-state-in-effect -- the server can't know what this browser last picked
+  useEffect(() => { try { setPicked(localStorage.getItem(VILLAGE_KEY)); } catch { /* no storage */ } }, []);
+  const pickVillage = useCallback((v: VillagePick) => {
+    setPicked(v);
+    try { if (v) localStorage.setItem(VILLAGE_KEY, v); else localStorage.removeItem(VILLAGE_KEY); } catch { /* not kept, then */ }
+  }, []);
+  const village = me?.role === 'super_admin' ? picked : null;
+
   useEffect(() => {
     // eslint-disable-next-line react-hooks/set-state-in-effect -- move from the render-time clock to the real one
     setNow(Date.now());
@@ -58,7 +72,7 @@ export function DataProvider({ demo, children }: { demo: boolean; children: Reac
     return () => { live = false; off(); };
   }, [source, bus]);
 
-  const value = useMemo(() => ({ source, demo, now, settings, me, bus }), [source, demo, now, settings, me, bus]);
+  const value = useMemo(() => ({ source, demo, now, settings, me, village, pickVillage, bus }), [source, demo, now, settings, me, village, pickVillage, bus]);
   return <DataCtx.Provider value={value}>{children}</DataCtx.Provider>;
 }
 
@@ -77,13 +91,18 @@ export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | 
   const qRef = useRef(q);
   qRef.current = q;
   const gen = useRef(0);
+  const shownKey = useRef(q.key);                    // which question the data on screen answers
 
   const reload = useCallback(() => {
-    const my = ++gen.current;
+    const my = ++gen.current, key = qRef.current.key;
     qRef.current.load(source).then((d) => {
       if (my !== gen.current) return;
-      setData(d); setError(null); setLoading(false);
-    }).catch((e) => { if (my === gen.current) { setError(friendlyError(e)); setLoading(false); } });
+      shownKey.current = key; setData(d); setError(null); setLoading(false);
+    }).catch((e) => {
+      if (my !== gen.current) return;
+      if (shownKey.current !== key) setData(undefined);        // never another village's rows under this one's name
+      setError(friendlyError(e)); setLoading(false);
+    });
   }, [source]);
 
   const topics = q.topics.join(',');
@@ -103,5 +122,5 @@ export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | 
 }
 
 export const useFleet = () => useLive(Q.fleet);
-export const useGateways = () => useLive(Q.gateways);
+export const useGateways = () => useLive(Q.gateways);        // every one the user may see; pick with inVillage
 export const useSos = (n = 50) => useLive(Q.sos(n));

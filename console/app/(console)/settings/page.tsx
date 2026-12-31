@@ -6,7 +6,7 @@ import { useAlarm } from '@/components/Alarm.tsx';
 import { PageHead } from '@/components/ui.tsx';
 import type { Settings } from '@/lib/types.ts';
 
-type NumKey = Exclude<keyof Settings, 'console_sos_sound'>;
+type NumKey = Exclude<keyof Settings, 'console_sos_sound' | 'mesh_shared_key'>;
 const NUMS: { k: NumKey; label: string; hint: string; min: number; max: number; unit: string }[] = [
   { k: 'mesh_frames_keep_days', label: 'Keep the frame log for', hint: 'Older frames are deleted. Positions on the map history are kept separately.', min: 1, max: 90, unit: 'days' },
   { k: 'console_online_minutes', label: 'A boat is online if heard within', hint: 'Boats send a position every 2 minutes.', min: 1, max: 120, unit: 'minutes' },

@@ -30,7 +30,7 @@ export default function BoatPage({ params }: { params: Promise<{ id: string }> }
   const [editing, setEditing] = useState(false);
   const [picked, setPicked] = useState<MeshFrame | null>(null);
   const [err, setErr] = useState<string | null>(null);
-  const b = v.boats.find((x) => x.id === id);
+  const b = v.all.find((x) => x.id === id);
 
   const findings = useMemo(() => (b ? diagnose(b, frames.data ?? [], gws.data ?? [], settings, now, v.nameOf) : []), [b, frames.data, gws.data, settings, now, v.nameOf]);
 

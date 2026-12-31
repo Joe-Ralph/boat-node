@@ -7,6 +7,9 @@ import { resultLabel, isRejected, flagNames, meshId, dropCause } from '../lib/fr
 import { parseStatus, readId, readStatus, writeProvision, newSecretHex } from '../lib/serial.ts';
 import { DemoFleet, demoSource, demoBoard } from '../lib/data/demo.ts';
 import { friendlyError } from '../lib/data/source.ts';
+import { distanceKm, envLines, freeNumbers, gatewayNotes, idFor, keyHash, newGatewayKey, sendsAt, turnOf } from '../lib/gateways.ts';
+import { inVillage, NO_VILLAGE } from '../lib/village.ts';
+import { readFileSync } from 'node:fs';
 import { DEFAULT_SETTINGS } from '../lib/types.ts';
 import type { FleetBoat, Gateway, MeshFrame } from '../lib/types.ts';
 
@@ -149,7 +152,7 @@ test('demo fleet: realistic problems are present and the simulated board provisi
   const seaQueen = await src.frames({ boatId: by('Sea Queen').id, limit: 300 });
   assert.equal(headline(diagnose(by('Sea Queen'), seaQueen, await src.gateways(), S, NOW))?.id, 'signature');
   assert.equal(boatState(by('Annai Velankanni'), S, NOW), 'offline');
-  assert.deepEqual((await src.unknownSources(24)).map((u) => u.src), [200]);
+  assert.deepEqual(fleet.unknown(24, NOW).map((u) => u.src), [200]);
   const sos = await src.sosFeed(10);
   assert.equal(sos[0].status, 'active');
   await src.setSosAck(sos[0].event_key, 2);
@@ -165,4 +168,83 @@ test('demo fleet: realistic problems are present and the simulated board provisi
   assert.equal(friendlyError(new Error('mesh_src_in_use')), 'Another boat already has that mesh id.');
   const track = await src.boatLogs(null, new Date(NOW - 86400000), new Date(NOW));
   assert.ok(track.length > 500);
+});
+
+// one harbour every 8 km up the coast
+const coast = (n: number, p: Partial<Gateway> = {}) => gw({ id: `h${n}`, name: `Harbour ${n}`, mesh_src: 0xfff0 + n, src_reported: 0xfff0 + n, lat: 8 + n * 0.072, lon: 77.5, village_id: 'v1', ...p });
+
+test('gateway numbers: turns as on the radio, and the best one for a new Pi', () => {
+  assert.deepEqual([0xfff0, 0xfff1, 0xfff3, 0xfff4, 0xfffe].map(turnOf), [0, 1, 3, 0, 2]);
+  const consts = readFileSync(new URL('../../firmware/src/mesh/constants.h', import.meta.url), 'utf8');
+  assert.match(consts, /LAND_TURNS\s+= 4;/);
+  assert.equal(sendsAt(0xfff0), 'the first second');
+  assert.equal(sendsAt(0xfff1), 'second 29');
+  assert.ok(Math.abs(distanceKm(coast(0), coast(1))! - 8) < 0.05);
+  assert.equal(freeNumbers([], { lat: null, lon: null })[0], 0xfff0);
+  assert.equal(freeNumbers([coast(0), coast(1)], { lat: 8.1, lon: 77.5 })[0], 0xfff2);          // an unused turn first
+  const four = [0, 1, 2, 3].map((n) => coast(n));
+  assert.equal(freeNumbers(four, { lat: 8 + 4 * 0.072, lon: 77.5 })[0], 0xfff4);               // beside harbour 3: turn of harbour 0, the farthest
+  assert.equal(freeNumbers(four, { lat: 8 - 0.072, lon: 77.5 })[0], 0xfff7);                   // at the other end: harbour 3's
+  assert.equal(freeNumbers([coast(0, { lat: null }), ...four.slice(1)], { lat: 8.5, lon: 77.5 })[0], 0xfff5);  // no position counts as near
+  assert.ok(freeNumbers(four, { ...four[2] }).includes(0xfff2));                               // its own number is free for itself
+  assert.equal(freeNumbers(Array.from({ length: 15 }, (_, n) => coast(n)), { lat: 8, lon: 77 }).length, 0);
+});
+
+test('gateway notes: same number, same moment, wrong number, turned away', () => {
+  const n = (g: Gateway, all: Gateway[]) => gatewayNotes(g, all, S, NOW).map((x) => x.id);
+  const a = coast(0), b = coast(1);
+  assert.deepEqual(n(a, [a, b]), []);
+  assert.deepEqual(n(a, [a, coast(1, { src_reported: 0xfff0 })]), ['twin']);
+  assert.deepEqual(n(a, [a, coast(1, { src_reported: 0xfff0, last_seen: at(3000) })]), []);    // long gone
+  assert.deepEqual(n(a, [a, coast(1, { mesh_src: 0xfff4, src_reported: 0xfff4 })]), ['turn']);
+  assert.deepEqual(n(a, [a, coast(9, { mesh_src: 0xfff4, src_reported: 0xfff4 })]), []);       // 72 km away
+  assert.deepEqual(n(coast(0, { src_assigned: true, src_reported: 0xfff2 }), [b]), ['number']);
+  assert.deepEqual(n(coast(0, { village_id: null }), []), ['village']);
+  const away = coast(0, { last_seen: at(30), refused_at: at(1), refused_why: 'key_cancelled' });
+  assert.deepEqual(n(away, []), ['refused']);
+  assert.match(gatewayNotes(away, [], S, NOW)[0].text, /cancelled or replaced/);
+  assert.deepEqual(n(coast(0, { last_auth: 'own', refused_at: at(1), refused_why: 'has_own_key' }), []), ['impostor']);
+  assert.deepEqual(n(gw({ src_reported: undefined, village_id: 'v1' }), [gw({ id: 'x', mesh_src: 0xfff1 })]), []);   // rows from before v13
+});
+
+test('gateway keys: shape the server knows, its hash, the lines for the Pi, ids', async () => {
+  const k = newGatewayKey();
+  assert.match(k, /^bng_[0-9a-f]{48}$/);
+  assert.notEqual(k, newGatewayKey());
+  assert.equal(await keyHash('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  assert.equal(envLines('kovalam-1', 'bng_x', 0xfff1), 'BOATNODE_GATEWAY_ID=kovalam-1\nBOATNODE_GATEWAY_TOKEN=bng_x\nBOATNODE_GATEWAY_SRC=0xFFF1');
+  assert.equal(idFor('Kovalam harbour!', []), 'kovalam-harbour');
+  assert.equal(idFor('Kovalam harbour', ['kovalam-harbour', 'kovalam-harbour-2']), 'kovalam-harbour-3');
+  assert.equal(idFor('கோவளம்', []), 'gateway');
+});
+
+test('village picker: one, every one, or none set; the demo fleet follows it', async () => {
+  assert.deepEqual([inVillage(null, 'a'), inVillage('a', 'a'), inVillage('a', 'b'), inVillage('a', null), inVillage(NO_VILLAGE, null), inVillage(NO_VILLAGE, 'a')],
+    [true, true, false, false, true, false]);
+  const fleet = new DemoFleet(NOW), src = demoSource(fleet);
+  const [v1, v2] = await src.villages();
+  const kovalam = await src.frames({ village: v2.id, limit: 4000 });
+  assert.ok(kovalam.length > 20 && kovalam.every((f) => f.village_id === v2.id));
+  assert.ok(kovalam.some((f) => f.gateway_id === 'harbour-1'));                    // its boat, heard by the other village's Pi
+  assert.deepEqual(fleet.unknown(24, NOW, v1.id).map((u) => u.src), [200]);
+  assert.deepEqual(fleet.unknown(24, NOW, v2.id), []);
+  assert.equal((await src.sosFeed(50)).filter((e) => e.status === 'active').length, 1);      // the picker is not asked
+});
+
+test('demo gateways: add, keys, cancel', async () => {
+  const fleet = new DemoFleet(NOW), src = demoSource(fleet);
+  await src.addGateway('muttom', { name: 'Muttom', mesh_src: 0xfff2 });
+  await assert.rejects(src.addGateway('muttom', {}), /gateway_exists/);
+  await assert.rejects(src.saveGateway('harbour-2', { mesh_src: 0xfff2 }), /gateway_number_in_use/);
+  assert.equal(friendlyError(new Error('gateway_number_in_use:muttom')), 'Another gateway has that number.');
+  await src.addGatewayKey('muttom', await keyHash('one'), 'aaaa');
+  await src.addGatewayKey('muttom', await keyHash('two'), 'bbbb');
+  let keys = (await src.gatewayKeys()).filter((k) => k.gateway_id === 'muttom');
+  assert.deepEqual(keys.map((k) => [k.hint, !!k.revoked_at]), [['bbbb', false], ['aaaa', true]]);
+  assert.ok(!('hash' in keys[0]));
+  await src.cancelGatewayKeys('muttom');
+  keys = (await src.gatewayKeys()).filter((k) => k.gateway_id === 'muttom');
+  assert.ok(keys.every((k) => k.revoked_at));
+  const next = await src.nextMeshSrc();
+  assert.ok(next < 232 && next % 57 < 51 && !fleet.boats.some((b) => b.mesh_src_id === next));
 });

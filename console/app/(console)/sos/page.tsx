@@ -2,12 +2,13 @@
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useData, useSos } from '@/lib/data/context.tsx';
-import { useFleetView } from '@/lib/data/views.ts';
+import { useFleetView, useVillages } from '@/lib/data/views.ts';
 import { friendlyError } from '@/lib/data/source.ts';
 import { useAlarm } from '@/components/Alarm.tsx';
 import { ACK_LABEL, SOS_REASON } from '@/lib/frames.ts';
 import { ago } from '@/lib/status.ts';
 import { when } from '@/lib/format.ts';
+import { inVillage } from '@/lib/village.ts';
 import { Chip, ErrorNote, Loading, PageHead } from '@/components/ui.tsx';
 import type { SosEvent } from '@/lib/types.ts';
 
@@ -18,6 +19,7 @@ const STATUS: Record<string, { text: string; tone: 'ok' | 'warn' | 'bad' | 'mute
 
 function SosCard({ e }: { e: SosEvent }) {
   const { source, now } = useData();
+  const villages = useVillages();
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const mark = async (ack: 1 | 2 | 3) => {
@@ -34,6 +36,7 @@ function SosCard({ e }: { e: SosEvent }) {
       </div>
       <dl className="facts">
         <div><dt>Sent</dt><dd>{when(e.created_at, now)} ({ago(e.created_at, now)})</dd></div>
+        <div><dt>Village</dt><dd>{villages.nameOf(e.village_id) ?? 'none set'}</dd></div>
         <div><dt>Came by</dt><dd>{e.origin === 'phone_direct' ? 'the phone app' : `${e.hops ? `${e.hops} hops` : 'direct'}${e.gateway_id ? ` to ${e.gateway_id}` : ''}`}</dd></div>
         <div><dt>Position</dt><dd className="mono">{e.lat != null && e.lon != null ? `${e.lat.toFixed(5)}, ${e.lon.toFixed(5)}` : 'none'}</dd></div>
         <div><dt>People alerted</dt><dd>{e.receivers}{e.accepted ? `, ${e.accepted} responding` : ''}</dd></div>
@@ -53,7 +56,8 @@ function SosCard({ e }: { e: SosEvent }) {
 
 export default function Sos() {
   const { data, error, loading } = useSos(100);
-  const { now } = useData();
+  const { now, village, me } = useData();
+  const villages = useVillages();
   const v = useFleetView();
   const alarm = useAlarm();
   const { sounding, silence } = alarm;
@@ -61,10 +65,10 @@ export default function Sos() {
   useEffect(() => { if (sounding) silence(); }, [sounding, silence]);
   if (loading && !data) return <Loading what="SOS" />;
   const active = (data ?? []).filter((e) => e.status === 'active');
-  const past = (data ?? []).filter((e) => e.status !== 'active');
+  const past = (data ?? []).filter((e) => e.status !== 'active' && inVillage(village, e.village_id));
   return (
     <>
-      <PageHead title="SOS" sub={active.length ? `${active.length} active` : 'No active SOS'}>
+      <PageHead title="SOS" sub={`${active.length ? `${active.length} active` : 'No active SOS'}${village ? ' in any village' : ''}`}>
         <button className="btn" type="button" onClick={alarm.test}>Test the alarm</button>
         {alarm.notifications === 'default' ? <button className="btn" type="button" onClick={alarm.askNotifications}>Turn on notifications</button> : null}
       </PageHead>
@@ -89,7 +93,7 @@ export default function Sos() {
           </table></div>
         ) : <div className="empty">None yet.</div>}
       </section>
-      <p className="muted small">{v.boats.length} boats watched. SOS from boats outside your village don&apos;t show here.</p>
+      <p className="muted small">{v.all.length} boats watched. {me?.role === 'land_admin' ? 'SOS from boats outside your village don\'t show here.' : village ? `Active SOS show from every village. The list above is only for ${villages.shown}.` : ''}</p>
     </>
   );
 }

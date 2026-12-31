@@ -1,8 +1,8 @@
 'use client';
 import { Suspense, useMemo, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { useGateways, useLive } from '@/lib/data/context.tsx';
-import { useFleetView } from '@/lib/data/views.ts';
+import { useData, useGateways, useLive } from '@/lib/data/context.tsx';
+import { useFleetView, useVillages } from '@/lib/data/views.ts';
 import { Q } from '@/lib/data/queries.ts';
 import { KIND_LABEL } from '@/lib/frames.ts';
 import { ErrorNote, PageHead } from '@/components/ui.tsx';
@@ -13,6 +13,8 @@ function Frames() {
   const params = useSearchParams();
   const v = useFleetView();
   const gws = useGateways();
+  const { village } = useData();
+  const villages = useVillages();
   const [src, setSrc] = useState(params.get('src') ?? '');
   const [kind, setKind] = useState<FrameKind | ''>('');
   const [gateway, setGateway] = useState('');
@@ -20,17 +22,19 @@ function Frames() {
   const [paused, setPaused] = useState<MeshFrame[] | null>(null);
   const [picked, setPicked] = useState<MeshFrame | null>(null);
 
+  // A picked boat or board shows wherever it belongs: links to it come from other screens.
   const query: FrameQuery = useMemo(() => ({
     limit: 200, ...(src && /^\d+$/.test(src) ? { src: Number(src) } : {}), ...(kind ? { kind } : {}),
     ...(gateway ? { gateway } : {}), ...(rejectedOnly ? { rejectedOnly: true } : {}),
-  }), [src, kind, gateway, rejectedOnly]);
+    ...(village && !src ? { village } : {}),
+  }), [src, kind, gateway, rejectedOnly, village]);
   const live = useLive(Q.frames(query));
   const shown = paused ?? live.data ?? [];
   const provisioned = v.boats.filter((b) => b.mesh_src_id != null).sort((a, z) => a.name.localeCompare(z.name));
 
   return (
     <>
-      <PageHead title="Live frames" sub="Every frame a gateway passed to land, newest first, with what land did with it.">
+      <PageHead title="Live frames" sub={`${villages.shown}. Every frame a gateway passed to land, newest first, with what land did with it.`}>
         <button className={`btn${paused ? ' on' : ''}`} type="button" aria-pressed={!!paused} onClick={() => setPaused(paused ? null : (live.data ?? []))}>
           {paused ? 'Resume' : 'Pause'}
         </button>

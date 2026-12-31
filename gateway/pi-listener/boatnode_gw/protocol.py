@@ -92,7 +92,7 @@ PACK_LEN_0 = HDR_LEN + LOC_LEN - 1 + 2
 TTL_USUAL = 6                        # older boats and the backend take no more
 TTL_MAX = 10
 MAX_FRAME = 128
-GATEWAY_MIN = 0xFFF0
+GATEWAY_MIN, GATEWAY_MAX = 0xFFF0, 0xFFFE
 
 
 def relay_len(n: int) -> int:

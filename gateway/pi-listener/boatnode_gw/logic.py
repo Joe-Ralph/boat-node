@@ -37,8 +37,7 @@ class _Boat:
 
 class GatewayLogic:
     def __init__(self, gw_src: int = p.GATEWAY_MIN):
-        self.gw_src = gw_src
-        self.turn = p.turn_of(gw_src)
+        self.set_number(gw_src)
         self.beacon_seq = 0
         self.beacon_block = -1       # the 30 s block the last beacon went out in
         self.cycle = 1               # code, see protocol.CYCLE_BLOCKS
@@ -111,6 +110,11 @@ class GatewayLogic:
             b.direct_at = now
         else:
             b.carried = True
+
+    def set_number(self, gw_src: int) -> None:
+        """The address decides when this Pi sends its beacon."""
+        self.gw_src = gw_src
+        self.turn = p.turn_of(gw_src)
 
     # ------------------------------------------------------------------ beacon
     def beacon_due(self, utc: float) -> bool:

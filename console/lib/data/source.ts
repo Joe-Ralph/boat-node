@@ -1,5 +1,5 @@
 import type {
-  BoatFields, FleetBoat, FrameQuery, Gateway, GatewayFields, LogPoint, Me, MeshFrame, Person, Settings,
+  BoatFields, FleetBoat, FrameQuery, Gateway, GatewayFields, GatewayKey, LogPoint, Me, MeshFrame, Person, Settings,
   SosEvent, Topic, UnknownSource, Village,
 } from '../types.ts';
 
@@ -10,7 +10,7 @@ export interface Source {
   fleet(): Promise<FleetBoat[]>;
   gateways(): Promise<Gateway[]>;
   frames(q: FrameQuery): Promise<MeshFrame[]>;
-  unknownSources(hours: number): Promise<UnknownSource[]>;
+  unknownSources(hours: number, village?: string | null): Promise<UnknownSource[]>;
   sosFeed(limit: number): Promise<SosEvent[]>;
   setSosAck(eventKey: string, ack: 1 | 2 | 3): Promise<void>;
   villages(): Promise<Village[]>;
@@ -22,6 +22,13 @@ export interface Source {
   provisionBoat(id: string, src: number | null, secretHex: string): Promise<number>;
   unpairBoat(id: string): Promise<void>;
   saveGateway(id: string, f: GatewayFields): Promise<void>;
+  /** Fails if a gateway with this id is there already. */
+  addGateway(id: string, f: GatewayFields): Promise<void>;
+  gatewayKeys(): Promise<GatewayKey[]>;
+  /** Takes the key's SHA-256 and last four characters. Older keys end when the Pi first uses this one. */
+  addGatewayKey(id: string, keyHash: string, hint: string): Promise<void>;
+  /** The Pi is turned away from now on, whatever key it has. */
+  cancelGatewayKeys(id: string): Promise<void>;
   boatLogs(ids: string[] | null, from: Date, to: Date): Promise<LogPoint[]>;
   /** Calls back when something changed; returns an unsubscribe. */
   subscribe(cb: (t: Topic) => void): () => void;
@@ -43,6 +50,10 @@ export function friendlyError(e: unknown): string {
     secret_must_be_32_hex_chars: 'The secret must be 32 hex characters.',
     boat_not_found: 'That boat no longer exists.',
     bad_gateway_id: 'Gateway ids use letters, digits, dots, dashes and underscores.',
+    gateway_exists: 'A gateway with that id is there already.',
+    gateway_not_found: 'That gateway no longer exists.',
+    gateway_number_in_use: 'Another gateway has that number.',
+    bad_gateway_number: 'Gateway numbers run from 0xFFF0 to 0xFFFE.',
     range_too_long: 'Pick 31 days or less.',
   };
   for (const [k, v] of Object.entries(map)) if (msg.includes(k)) return v;

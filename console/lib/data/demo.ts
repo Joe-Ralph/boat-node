@@ -1,10 +1,12 @@
 // Demo mode: a simulated Chinnamuttam fleet, so the console can be tried and
 // tested without a Supabase project. Every screen shows a "Demo data" banner.
+import { inVillage } from '../village.ts';
+import { GATEWAY_MAX, GATEWAY_MIN } from '../gateways.ts';
 import type { Source } from './source.ts';
 import type { LineTransport } from '../serial.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
 import type {
-  BoatFields, FleetBoat, FrameKind, Gateway, LogPoint, MeshFrame, Person, Settings, SosEvent, Topic,
+  BoatFields, FleetBoat, FrameKind, FrameQuery, Gateway, GatewayKey, LogPoint, MeshFrame, Person, Settings, SosEvent, Topic,
   UnknownSource, Village,
 } from '../types.ts';
 import { FLAG, isRejected } from '../frames.ts';
@@ -60,6 +62,7 @@ export class DemoFleet {
   gateways: Gateway[];
   sos: Array<SosEvent & { rows: number }>;
   settings: Settings = { ...DEFAULT_SETTINGS };
+  keys: (GatewayKey & { hash: string })[] = [];
   private nextId = 1;
   private seqs = new Map<number, number>();
   private rand = seeded(7);
@@ -87,9 +90,10 @@ export class DemoFleet {
     ];
     this.gateways = [
       { id: 'harbour-1', mesh_src: 0xfff0, name: 'Chinnamuttam harbour', last_seen: iso(now - 12000), frames_total: 18240,
-        lat: 8.0897, lon: 77.5536, village_id: V1, notes: 'Pi 5 + LR1302 on the net shed roof', listener_version: '0.3.0',
+        lat: 8.0897, lon: 77.5536, village_id: V1, notes: 'Pi 5 + LR1302 on the net shed roof', listener_version: '0.4.0',
+        src_assigned: true, src_reported: 0xfff0, own_key_only: true, last_auth: 'own', refused_at: null, refused_why: null,
         config: { freq_mhz: 865.2, datr: 'SF9BW125', codr: '4/5', tx_power_dbm: 14, gateway_src: 0xfff0 },
-        stats: { version: '0.3.0', uptime_s: 6 * 86400 + 4000, rx: 18240, rx_dup: 118, rx_bad: 7,
+        stats: { version: '0.4.0', uptime_s: 6 * 86400 + 4000, rx: 18240, rx_dup: 118, rx_bad: 7,
           rx_bad_reasons: { 'bad crc': 5, 'not a v3 BoatNode frame': 2 }, beacons: 2640, tx_sent: 2702, tx_refused: 0,
           drops: [
             { reason: 'wrong_freq', freq: 865.4, datr: 'SF7BW125', count: 23, last_at: Math.floor(now / 1000) - 120, snr: 7.5, rssi: -71 },
@@ -98,11 +102,14 @@ export class DemoFleet {
         stats_at: iso(now - 12000), spool_pending: 0, uplink_failures: 0, last_error: null },
       { id: 'harbour-2', mesh_src: 0xfff1, name: 'Kovalam harbour', last_seen: iso(now - 184 * 60000), frames_total: 9120,
         lat: 8.0795, lon: 77.5165, village_id: V2, notes: null, listener_version: '0.3.0',
+        src_assigned: false, src_reported: 0xfff1, own_key_only: false, last_auth: 'shared', refused_at: null, refused_why: null,
         config: { freq_mhz: 865.2, datr: 'SF9BW125', codr: '4/5', tx_power_dbm: 14, gateway_src: 0xfff1 },
         stats: { version: '0.3.0', uptime_s: 2 * 86400, rx: 9120, rx_dup: 40, rx_bad: 1, beacons: 1300, drops: [],
           spool_pending: 140, uplink_failures: 9, uplink_failures_total: 9, last_error: 'URLError: <urlopen error [Errno 101] Network is unreachable>' },
         stats_at: iso(now - 184 * 60000), spool_pending: 140, uplink_failures: 9, last_error: 'Network is unreachable' },
     ];
+    this.keys = [{ id: 'key-1', gateway_id: 'harbour-1', hint: '7c1e', hash: '', created_at: iso(now - 6 * 86400000), created_by_name: 'Joe',
+      first_used_at: iso(now - 6 * 86400000 + 900000), last_used_at: iso(now - 12000), revoked_at: null }];
     this.seedHistory(now);
     const k = this.boat(101)!;
     this.sos = [
@@ -121,11 +128,19 @@ export class DemoFleet {
 
   boat(src: number) { return this.boats.find((b) => b.mesh_src_id === src); }
 
+  /** As admin_next_mesh_src: below 232 and clear of the slots other Pis send in, if one is left. */
+  nextMeshId(): number {
+    const used = this.boats.map((b) => b.mesh_src_id).filter((x): x is number => x != null), places = new Set(used.map((x) => x % 232));
+    for (let s = 1; s < 232; s++) if (!places.has(s) && s % 57 < 51) return s;
+    for (let s = 1; ; s++) if (!used.includes(s) && (s >= 232 || !places.has(s))) return s;
+  }
+
   private nextSeq(src: number) { const s = (this.seqs.get(src) ?? 400 + src * 7) + 1; this.seqs.set(src, s); return s & 0xffff; }
 
   push(f: Omit<MeshFrame, 'id' | 'boat_id'>) {
     const b = f.src != null ? this.boat(f.src) : undefined;
-    this.frames.unshift({ ...f, id: this.nextId++, boat_id: b?.id ?? null });
+    const village = b ? b.village_id ?? null : this.gateways.find((g) => g.id === f.gateway_id)?.village_id ?? null;
+    this.frames.unshift({ ...f, id: this.nextId++, boat_id: b?.id ?? null, village_id: village });
     if (this.frames.length > 4000) this.frames.length = 4000;
   }
 
@@ -238,11 +253,17 @@ export class DemoFleet {
     });
   }
 
-  unknown(hours: number, now = Date.now()): UnknownSource[] {
+  frameRows(q: FrameQuery): MeshFrame[] {
+    return this.frames.filter((f) => (!q.boatId || f.boat_id === q.boatId) && (q.src == null || f.src === q.src) &&
+      (!q.kind || f.kind === q.kind) && (!q.gateway || f.gateway_id === q.gateway) && inVillage(q.village ?? null, f.village_id) &&
+      (!q.rejectedOnly || isRejected(f.result))).slice(0, q.limit ?? 100);
+  }
+
+  unknown(hours: number, now = Date.now(), village: string | null = null): UnknownSource[] {
     const by = new Map<number, MeshFrame[]>();
     for (const f of this.frames) {
       if (f.boat_id || f.src == null || f.src >= 0xfff0 || now - Date.parse(f.received_at) > hours * 3600000) continue;
-      if (this.boat(f.src)) continue;
+      if (this.boat(f.src) || !inVillage(village, f.village_id)) continue;
       by.set(f.src, [...(by.get(f.src) ?? []), f]);
     }
     return [...by.entries()].map(([src, fs]) => ({
@@ -286,6 +307,8 @@ export const minuteNow = () => Math.floor(Date.now() / 60000) * 60000;
 /** An SOS event without the demo's own bookkeeping. */
 function publicSos(e: SosEvent & { rows?: number }): SosEvent { const c = { ...e }; delete c.rows; return c; }
 
+const publicKeys = (fleet: DemoFleet): GatewayKey[] => fleet.keys.map((k) => { const c: Partial<typeof k> = { ...k }; delete c.hash; return c as GatewayKey; });
+
 const later = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 60));
 
 export function demoSnapshot(fleet: DemoFleet, key: string): unknown {
@@ -295,17 +318,13 @@ export function demoSnapshot(fleet: DemoFleet, key: string): unknown {
     case 'fleet': return fleet.fleetRows(now);
     case 'gateways': return structuredClone(fleet.gateways);
     case 'sos': return fleet.sos.slice(0, Number(arg) || 50).map(publicSos);
-    case 'unknown': return fleet.unknown(Number(arg) || 24, now);
+    case 'unknown': { const [h, v] = arg.split(':'); return fleet.unknown(Number(h) || 24, now, v || null); }
+    case 'gatewayKeys': return publicKeys(fleet);
     case 'villages': return fleet.villages;
     case 'people': return fleet.people;
     case 'settings': return { ...fleet.settings };
     case 'me': return DEMO_ME;
-    case 'frames': {
-      const q = JSON.parse(arg || '{}');
-      return fleet.frames.filter((f) => (!q.boatId || f.boat_id === q.boatId) && (q.src == null || f.src === q.src) &&
-        (!q.kind || f.kind === q.kind) && (!q.gateway || f.gateway_id === q.gateway) && (!q.rejectedOnly || isRejected(f.result)))
-        .slice(0, q.limit ?? 100);
-    }
+    case 'frames': return fleet.frameRows(JSON.parse(arg || '{}'));
   }
   return undefined;
 }
@@ -319,10 +338,8 @@ export function demoSource(fleet = demoFleet()): Source {
     whoami: () => later(DEMO_ME),
     fleet: () => later(fleet.fleetRows()),
     gateways: () => later(structuredClone(fleet.gateways)),
-    frames: (q) => later(fleet.frames.filter((f) =>
-      (!q.boatId || f.boat_id === q.boatId) && (q.src == null || f.src === q.src) && (!q.kind || f.kind === q.kind) &&
-      (!q.gateway || f.gateway_id === q.gateway) && (!q.rejectedOnly || isRejected(f.result))).slice(0, q.limit ?? 100)),
-    unknownSources: (h) => later(fleet.unknown(h)),
+    frames: (q) => later(fleet.frameRows(q)),
+    unknownSources: (h, village) => later(fleet.unknown(h, Date.now(), village ?? null)),
     sosFeed: (n) => later(fleet.sos.slice(0, n).map(publicSos)),
     async setSosAck(key, ack) {
       const e = fleet.sos.find((s) => s.event_key === key);
@@ -348,12 +365,12 @@ export function demoSource(fleet = demoFleet()): Source {
       fleet.notify('fleet');
       return b.id;
     },
-    nextMeshSrc: async () => Math.max(100, ...fleet.boats.map((b) => b.mesh_src_id ?? 0)) + 1,
+    nextMeshSrc: async () => fleet.nextMeshId(),
     async provisionBoat(id, src, secretHex) {
       if (!/^[0-9a-f]{32}$/i.test(secretHex)) throw new Error('secret_must_be_32_hex_chars');
       const b = fleet.boats.find((x) => x.id === id);
       if (!b) throw new Error('boat_not_found');
-      const s = src ?? Math.max(100, ...fleet.boats.map((x) => x.mesh_src_id ?? 0)) + 1;
+      const s = src ?? fleet.nextMeshId();
       if (fleet.boats.some((x) => x.mesh_src_id === s && x.id !== id)) throw new Error('mesh_src_in_use');
       Object.assign(b, { mesh_src_id: s, has_secret: true, unpaired_at: null, provisioned_at: iso(Date.now()),
         provisioned_by_name: 'Joe', mode: 'direct', journey: true, gps: true, lastHeardMinAgo: undefined });
@@ -365,14 +382,43 @@ export function demoSource(fleet = demoFleet()): Source {
       if (b) { b.has_secret = false; b.unpaired_at = iso(Date.now()); }
       fleet.notify('fleet');
     },
+    async addGateway(id, f) {
+      if (fleet.gateways.some((x) => x.id === id)) throw new Error('gateway_exists');
+      await this.saveGateway(id, f);
+    },
+    gatewayKeys: () => later(publicKeys(fleet)),
+    async addGatewayKey(id, hash, hint) {
+      if (!fleet.gateways.some((x) => x.id === id)) throw new Error('gateway_not_found');
+      if (!/^[0-9a-f]{64}$/.test(hash)) throw new Error('bad_key');
+      const t = iso(Date.now());
+      for (const k of fleet.keys) if (k.gateway_id === id && !k.first_used_at && !k.revoked_at) k.revoked_at = t;
+      fleet.keys.unshift({ id: `key-${fleet.keys.length + 1}`, gateway_id: id, hash, hint, created_at: t, created_by_name: 'Joe',
+        first_used_at: null, last_used_at: null, revoked_at: null });
+      fleet.notify('gateways');
+    },
+    async cancelGatewayKeys(id) {
+      const g = fleet.gateways.find((x) => x.id === id);
+      if (!g) throw new Error('gateway_not_found');
+      const t = iso(Date.now());
+      for (const k of fleet.keys) if (k.gateway_id === id) k.revoked_at ??= t;
+      Object.assign(g, { own_key_only: true, refused_at: t, refused_why: 'key_cancelled' });
+      fleet.notify('gateways');
+    },
     async saveGateway(id, f) {
+      if (f.mesh_src != null) {
+        if (f.mesh_src < GATEWAY_MIN || f.mesh_src > GATEWAY_MAX) throw new Error('bad_gateway_number');
+        const other = fleet.gateways.find((x) => x.mesh_src === f.mesh_src && x.id !== id);
+        if (other?.src_assigned) throw new Error(`gateway_number_in_use:${other.id}`);
+        if (other) other.mesh_src = null;
+      }
       let g = fleet.gateways.find((x) => x.id === id);
       if (!g) {
         g = { id, mesh_src: null, name: null, last_seen: null, frames_total: 0, lat: null, lon: null, village_id: null, notes: null,
-              listener_version: null, config: null, stats: null, stats_at: null, spool_pending: null, uplink_failures: null, last_error: null };
+              listener_version: null, config: null, stats: null, stats_at: null, spool_pending: null, uplink_failures: null, last_error: null,
+              src_assigned: false, src_reported: null, own_key_only: false, last_auth: null, refused_at: null, refused_why: null };
         fleet.gateways.push(g);
       }
-      Object.assign(g, f);
+      Object.assign(g, f, 'mesh_src' in f ? { src_assigned: f.mesh_src != null } : {});
       fleet.notify('gateways');
     },
     boatLogs: (ids, from, to) => later(fleet.track(ids, from.getTime(), to.getTime())),

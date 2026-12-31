@@ -2,43 +2,49 @@
 import Link from 'next/link';
 import { useMemo } from 'react';
 import { useData, useGateways, useLive } from '@/lib/data/context.tsx';
-import { useFleetView } from '@/lib/data/views.ts';
+import { useFleetView, useVillages } from '@/lib/data/views.ts';
 import { Q } from '@/lib/data/queries.ts';
 import { boatState, gatewayUp, ago } from '@/lib/status.ts';
 import { diagnose, headline } from '@/lib/diagnose.ts';
 import { meshId, isProblem, SOS_REASON } from '@/lib/frames.ts';
+import { gatewayNotes } from '@/lib/gateways.ts';
+import { inVillage } from '@/lib/village.ts';
 import { Chip, ErrorNote, Loading, PageHead } from '@/components/ui.tsx';
 import FleetMap, { mapBoats, mapGateways } from '@/components/FleetMap.tsx';
 import { FrameTable } from '@/components/FrameTable.tsx';
 import type { MeshFrame } from '@/lib/types.ts';
 
-const RECENT = { limit: 400 };
-
 export default function Overview() {
-  const { settings, now, me } = useData();
+  const { settings, now, village } = useData();
+  const villages = useVillages();
   const v = useFleetView();
   const gws = useGateways();
-  const frames = useLive(Q.frames(RECENT));
-  const unknown = useLive(Q.unknown(24));
+  const frames = useLive(Q.frames({ limit: 400, ...(village ? { village } : {}) }));
+  const unknown = useLive(Q.unknown(24, village));
 
   const view = useMemo(() => {
     const all = frames.data ?? [];
     const byBoat = new Map<string, MeshFrame[]>();
     for (const f of all) if (f.boat_id) (byBoat.get(f.boat_id) ?? byBoat.set(f.boat_id, []).get(f.boat_id)!).push(f);
-    const gateways = gws.data ?? [];
+    const everyGateway = gws.data ?? [], gateways = everyGateway.filter((g) => inVillage(village, g.village_id));
     const states = v.boats.map((b) => ({ b, st: boatState(b, settings, now, v.sosBoats) }));
     const attention: { key: string; href: string; tone: 'bad' | 'warn' | 'mute'; label: string; title: string; detail: string }[] = [];
+    // An SOS shows whatever village is picked.
     for (const e of v.sos.filter((x) => x.status === 'active')) {
       attention.push({ key: `sos-${e.event_key}`, href: '/sos', tone: 'bad', label: 'SOS', title: e.boat_name ?? 'Unknown boat',
-        detail: `${SOS_REASON[e.reason ?? 0]} · ${ago(e.created_at, now)} · ${e.ack_status && e.ack_status > 0 ? 'answered' : 'not answered yet'}` });
+        detail: `${villages.nameOf(e.village_id) ? `${villages.nameOf(e.village_id)} · ` : ''}${SOS_REASON[e.reason ?? 0]} · ${ago(e.created_at, now)} · ${e.ack_status && e.ack_status > 0 ? 'answered' : 'not answered yet'}` });
     }
     for (const g of gateways.filter((x) => !gatewayUp(x, settings, now))) {
       attention.push({ key: `gw-${g.id}`, href: '/gateways', tone: 'bad', label: 'Gateway down', title: g.name ?? g.id,
         detail: `Last heard ${ago(g.last_seen, now)}${g.spool_pending ? `; ${g.spool_pending} frames waiting on the Pi` : ''}.` });
     }
+    for (const g of gateways) {
+      const n = gatewayNotes(g, everyGateway, settings, now).find((x) => x.tone === 'bad' || x.tone === 'warn');
+      if (n) attention.push({ key: `gwn-${g.id}`, href: '/gateways', tone: n.tone === 'bad' ? 'bad' : 'warn', label: 'Gateway', title: g.name ?? g.id, detail: n.text });
+    }
     for (const { b, st } of states) {
       if (st === 'sos') continue;
-      const h = headline(diagnose(b, byBoat.get(b.id) ?? [], gateways, settings, now, v.nameOf));
+      const h = headline(diagnose(b, byBoat.get(b.id) ?? [], everyGateway, settings, now, v.nameOf));
       if (!h) continue;
       attention.push({ key: b.id, href: `/boats/${b.id}`, tone: h.level === 'fix' ? 'warn' : 'mute', label: h.level === 'fix' ? 'Needs a fix' : 'Check',
         title: b.name, detail: `${h.title} ${h.detail}`.slice(0, 180) });
@@ -56,19 +62,19 @@ export default function Overview() {
       gwTotal: gateways.length,
       rejected,
       latest: all.slice(0, 8),
-      map: { boats: mapBoats(v.boats, settings, now, v.sosBoats), gateways: mapGateways(gateways, settings, now) },
+      map: { boats: mapBoats(v.withSos, settings, now, v.sosBoats), gateways: mapGateways(gateways, settings, now) },
     };
-  }, [frames.data, gws.data, unknown.data, v, settings, now]);
+  }, [frames.data, gws.data, unknown.data, v, villages, village, settings, now]);
 
   if (v.loading && !v.boats.length) return <Loading what="the fleet" />;
   const activeSos = v.sos.filter((e) => e.status === 'active').length;
   return (
     <>
-      <PageHead title="Overview" sub={me?.role === 'land_admin' ? `${me.village_name ?? 'Your village'}'s boats and gateways` : 'Every village, live'} />
+      <PageHead title="Overview" sub={`${villages.shown}, live`} />
       <ErrorNote error={v.error ?? gws.error ?? frames.error} />
       <div className="kpis">
         <div className="card kpi"><div className="k">Boats heard now</div><div className="v">{view.online} <small>of {view.provisioned}</small></div></div>
-        <div className="card kpi"><div className="k">Active SOS</div><div className="v" style={{ color: activeSos ? 'var(--bad)' : undefined }}>{activeSos}</div></div>
+        <div className="card kpi"><div className="k">Active SOS{village ? ', every village' : ''}</div><div className="v" style={{ color: activeSos ? 'var(--bad)' : undefined }}>{activeSos}</div></div>
         <div className="card kpi"><div className="k">Gateways up</div><div className="v">{view.gwUp} <small>of {view.gwTotal}</small></div></div>
         <Link className="card kpi" href="/frames?rejected=1" style={{ color: 'inherit', textDecoration: 'none' }}><div className="k">Frames refused, 24 h</div><div className="v">{view.rejected}</div></Link>
       </div>

@@ -1,4 +1,4 @@
-// Shapes the console works with. They mirror schema v12's console functions
+// Shapes the console works with. They mirror schema v13's console functions
 // (admin_fleet, admin_sos_feed, ...) and the mesh_frames / mesh_gateways tables.
 
 export type Role = 'land_admin' | 'super_admin';
@@ -79,6 +79,7 @@ export interface MeshFrame {
   result: string;
   via_src: number | null;
   boat_id: string | null;
+  village_id?: string | null;   // the boat's, or for an unregistered board that of the Pi that heard it
   detail: Record<string, unknown> | null;
 }
 
@@ -127,6 +128,19 @@ export interface Gateway {
   spool_pending: number | null;
   uplink_failures: number | null;
   last_error: string | null;
+  // v13. mesh_src is the number it should use, src_reported the one it does use.
+  src_assigned?: boolean;                    // mesh_src was chosen here
+  src_reported?: number | null;
+  own_key_only?: boolean;                    // the shared key no longer counts for it
+  last_auth?: 'own' | 'shared' | null;
+  refused_at?: string | null;
+  refused_why?: string | null;               // key_cancelled | has_own_key | shared_key_off
+}
+
+/** A Pi's key, without the key. */
+export interface GatewayKey {
+  id: string; gateway_id: string; hint: string | null; created_at: string; created_by_name: string | null;
+  first_used_at: string | null; last_used_at: string | null; revoked_at: string | null;
 }
 
 export interface UnknownSource {
@@ -171,6 +185,7 @@ export interface Settings {
   console_sos_sound: boolean;
   sos_broadcast_count: number;
   sos_search_radius_meters: number;
+  mesh_shared_key: boolean;                  // Pis without a key of their own may use the shared one
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -181,6 +196,7 @@ export const DEFAULT_SETTINGS: Settings = {
   console_sos_sound: true,
   sos_broadcast_count: 5,
   sos_search_radius_meters: 5000,
+  mesh_shared_key: true,
 };
 
 export interface LogPoint {
@@ -207,7 +223,7 @@ export interface BoatFields {
   notes?: string;
 }
 
-export interface GatewayFields { name?: string; lat?: number | null; lon?: number | null; village_id?: string | null; notes?: string }
+export interface GatewayFields { name?: string; lat?: number | null; lon?: number | null; village_id?: string | null; notes?: string; mesh_src?: number | null }
 
 export interface FrameQuery {
   boatId?: string;
@@ -215,6 +231,7 @@ export interface FrameQuery {
   kind?: FrameKind;
   rejectedOnly?: boolean;
   gateway?: string;
+  village?: string;                          // a village's id, or 'none'
   limit?: number;
 }
 

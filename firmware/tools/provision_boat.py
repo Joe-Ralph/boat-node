@@ -41,11 +41,25 @@ def rest(method: str, path: str, body: dict | None = None):
 
 
 def next_free_src() -> int:
-    rows = rest("GET", "/rest/v1/boats?select=mesh_src_id&mesh_src_id=not.is.null&order=mesh_src_id.desc&limit=1")
-    nxt = (rows[0]["mesh_src_id"] if rows else 0) + 1
-    if nxt > ADDR_BOAT_MAX:
-        raise SystemExit("no free mesh ids left")
-    return nxt
+    """As the console's admin_next_mesh_src: land's map has 232 places, and other gateways send in the last slots of each 30 s."""
+    used: set[int] = set()
+    while True:
+        rows = rest("GET", f"/rest/v1/boats?select=mesh_src_id&mesh_src_id=gt.{max(used, default=-1)}&order=mesh_src_id&limit=1000")
+        if not rows:
+            break
+        used.update(r["mesh_src_id"] for r in rows)
+    return pick_src(used)
+
+
+def pick_src(used: set[int]) -> int:
+    places = {s % 232 for s in used}
+    good = [s for s in range(1, 232) if s not in places]
+    for s in sorted(good, key=lambda s: (s % 57 >= 51, s)):
+        return s
+    for s in range(232, ADDR_BOAT_MAX + 1):
+        if s % 57 < 51 and s not in used:
+            return s
+    raise SystemExit("no free mesh ids left")
 
 
 def board_command(port: str, line: str, expect: str, timeout_s: float = 5.0) -> str:

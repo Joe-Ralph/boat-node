@@ -10,6 +10,7 @@ import struct
 import tempfile
 import threading
 import unittest
+import urllib.error
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -385,6 +386,65 @@ class UplinkTests(unittest.TestCase):
             self.assertEqual(u.pending(), 0)
 
 
+class _Resp:
+    def __init__(self, body): self.body = json.dumps(body).encode()
+    def read(self): return self.body
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+
+class NumberTests(unittest.TestCase):
+    """The admin console can choose a Pi's number, and with it its turn on the radio."""
+
+    def service(self, d, answers, src="0xFFF0"):
+        cfg = Config({"BOATNODE_LOG_FRAMES": "0", "BOATNODE_SPOOL": os.path.join(d, "s.jsonl"), "BOATNODE_GATEWAY_SRC": src,
+                      "BOATNODE_BACKEND_URL": "https://example.invalid/"})
+        svc = Service(cfg, clock=lambda: 0.0, wall=lambda: 1766220010.0)
+        svc.uplink._open = lambda req, timeout: _Resp(answers.pop(0))
+        return svc
+
+    def test_takes_the_number_the_console_chose_and_keeps_it(self):
+        with tempfile.TemporaryDirectory() as d:
+            svc = self.service(d, [{"tx": [], "gateway": {"id": "kovalam-1", "src": 0xFFF1}}])
+            self.assertEqual(svc.logic.turn, 0)
+            svc.uplink.flush(now=1000)
+            svc.tick()
+            self.assertEqual((svc.logic.gw_src, svc.logic.turn, svc.uplink.gateway_src), (0xFFF1, 1, 0xFFF1))
+            self.assertEqual(p.decode(svc.logic.make_beacon(0, 1766220029.2)).src, 0xFFF1)
+            self.assertEqual(svc.stats()["config"]["gateway_src"], 0xFFF1)
+            self.assertEqual(self.service(d, []).logic.gw_src, 0xFFF1)                       # after a start without internet
+            self.assertEqual(self.service(d, [], src="0xFFF3").logic.gw_src, 0xFFF3)         # someone changed the settings file
+
+    def test_odd_answers_change_nothing(self):
+        for g in (None, 5, {}, {"src": None}, {"src": "0xFFF1"}, {"src": 0xFFFF}, {"src": 12}, {"src": True}):
+            with tempfile.TemporaryDirectory() as d:
+                svc = self.service(d, [{"tx": [], "gateway": g}])
+                svc.uplink.flush(now=1000)
+                svc.tick()
+                self.assertEqual((svc.logic.gw_src, svc.uplink.failures), (0xFFF0, 0))
+                Path(svc.number_file()).write_text("not json")
+                self.assertEqual(self.service(d, []).logic.gw_src, 0xFFF0)
+
+    def test_a_broken_answer_is_a_failed_upload_not_the_end(self):
+        for body in ([], {"tx": ["xyz"]}):
+            with tempfile.TemporaryDirectory() as d:
+                svc = self.service(d, [body])
+                svc.uplink.enqueue(F["sos"], 1.0, -90, 1.0)
+                with self.assertLogs("boatnode_gw", "WARNING"):
+                    self.assertEqual(svc.uplink.flush(now=1000), [])
+                self.assertEqual((svc.uplink.pending(), svc.uplink.failures), (1, 1))
+
+    def test_a_refused_key_says_so(self):
+        def opener(req, timeout):
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", {}, None)
+        with tempfile.TemporaryDirectory() as d:
+            svc = self.service(d, [])
+            svc.uplink._open = opener
+            with self.assertLogs("boatnode_gw", "WARNING"):
+                svc.uplink.flush(now=1000)
+            self.assertIn("refuses this gateway's key", svc.uplink.last_error)
+
+
 class ConsoleStatsTests(unittest.TestCase):
     """What the listener reports for the admin console (v0.3)."""
 
@@ -414,7 +474,7 @@ class ConsoleStatsTests(unittest.TestCase):
         self.assertEqual(st["rx_bad"], 1)
         self.assertEqual(st["rx_bad_reasons"], {"not a v3 BoatNode frame": 1})
         self.assertEqual(st["config"]["datr"], "SF9BW125")
-        self.assertEqual(st["version"], "0.3.0")
+        self.assertEqual(st["version"], "0.4.0")
 
     def test_heartbeat_when_idle_and_stats_in_every_post(self):
         posts = []

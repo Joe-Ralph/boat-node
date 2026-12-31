@@ -3,7 +3,8 @@
 Frames are batched (SOS and cancels go at once). If the internet is down they
 are kept in a spool file and sent when it's back, oldest first, so nothing a
 boat said is lost because the harbour link dropped. The backend's answer may
-carry frames to transmit (signed SOS answers).
+carry frames to transmit (signed SOS answers), and for a Pi with a key of its
+own the number it should use on the radio, if the admin console chose one.
 
 Every post also carries the listener's stats (counters, dropped packets, upload
 backlog, version, radio settings) for the admin console, and when nothing has
@@ -13,11 +14,16 @@ tell "no boats talking" from "gateway down".
 from __future__ import annotations
 
 import json
+import logging
 import os
 import threading
 import time
 import urllib.error
 import urllib.request
+
+from .protocol import GATEWAY_MAX, GATEWAY_MIN
+
+log = logging.getLogger("boatnode_gw")
 
 SPOOL_MAX_LINES = 50_000
 BATCH_MAX = 50
@@ -38,6 +44,7 @@ class Uplink:
         self.failures_total = 0
         self.last_error = ""
         self.last_post_at = 0.0
+        self.assigned: int | None = None  # the number the console chose for this Pi
         self.stats = stats                # callable -> dict, sent with every post
         self.heartbeat_s = heartbeat_s
         os.makedirs(os.path.dirname(spool_path) or ".", exist_ok=True)
@@ -131,7 +138,18 @@ class Uplink:
             })
             with self._open(req, timeout=self.timeout_s) as resp:
                 data = json.loads(resp.read().decode() or "{}")
+            if not isinstance(data, dict):
+                raise ValueError("unexpected answer")
+            tx = [bytes.fromhex(h) for h in data.get("tx") or [] if isinstance(h, str)]
         except (urllib.error.URLError, OSError, ValueError) as e:
             self.last_error = f"{type(e).__name__}: {e}"[:200]
+            if getattr(e, "code", None) == 401:
+                self.last_error = "land refuses this gateway's key (BOATNODE_GATEWAY_TOKEN)"
+            if not self.failures:
+                log.warning("upload failed, frames wait here: %s", self.last_error)
             return False, []
-        return True, [bytes.fromhex(h) for h in data.get("tx", []) if isinstance(h, str)]
+        mine = data.get("gateway")
+        src = mine.get("src") if isinstance(mine, dict) else None
+        if isinstance(src, int) and GATEWAY_MIN <= src <= GATEWAY_MAX:
+            self.assigned = src
+        return True, tx

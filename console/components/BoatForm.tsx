@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { useData, useLive } from '@/lib/data/context.tsx';
 import { Q } from '@/lib/data/queries.ts';
 import { friendlyError } from '@/lib/data/source.ts';
+import { NO_VILLAGE } from '@/lib/village.ts';
 import type { BoatFields, FleetBoat } from '@/lib/types.ts';
 
 const clean = (s: string) => s.trim();
@@ -10,10 +11,10 @@ const clean = (s: string) => s.trim();
 export default function BoatForm({ boat, onSaved, onCancel, submitLabel = 'Save' }: {
   boat: FleetBoat | null; onSaved: (id: string) => void; onCancel?: () => void; submitLabel?: string;
 }) {
-  const { source, me } = useData();
+  const { source, me, village: picked } = useData();
   const villages = useLive(Q.villages);
   const people = useLive(Q.people);
-  const village = me?.role === 'land_admin' ? me.village_id ?? '' : '';
+  const village = me?.role === 'land_admin' ? me.village_id ?? '' : picked && picked !== NO_VILLAGE ? picked : '';
   const [f, setF] = useState<Required<BoatFields>>({
     name: boat?.name ?? '', registration_number: boat?.registration_number ?? '', village_id: boat?.village_id ?? village,
     owner_id: boat?.owner_id ?? '', device_id: boat?.device_id ?? '', board_serial: boat?.board_serial ?? '',

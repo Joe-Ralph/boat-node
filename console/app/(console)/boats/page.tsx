@@ -2,7 +2,7 @@
 import Link from 'next/link';
 import { useMemo, useState } from 'react';
 import { useData, useLive } from '@/lib/data/context.tsx';
-import { useFleetView } from '@/lib/data/views.ts';
+import { useFleetView, useVillages } from '@/lib/data/views.ts';
 import { Q } from '@/lib/data/queries.ts';
 import { boatState, ago, pathText, STATE_LABEL, type BoatState } from '@/lib/status.ts';
 import { meshId } from '@/lib/frames.ts';
@@ -14,9 +14,10 @@ const FILTERS: { id: 'all' | BoatState | 'problem'; label: string }[] = [
 ];
 
 export default function Boats() {
-  const { settings, now } = useData();
+  const { settings, now, village } = useData();
+  const villages = useVillages();
   const v = useFleetView();
-  const unknown = useLive(Q.unknown(24));
+  const unknown = useLive(Q.unknown(24, village));
   const [q, setQ] = useState('');
   const [filter, setFilter] = useState<(typeof FILTERS)[number]['id']>('all');
 
@@ -32,7 +33,7 @@ export default function Boats() {
   if (v.loading && !v.boats.length) return <Loading what="boats" />;
   return (
     <>
-      <PageHead title="Boats" sub={`${v.boats.length} registered`}>
+      <PageHead title="Boats" sub={`${villages.shown}: ${v.boats.length} registered`}>
         <Link className="btn primary" href="/boats/new">Add a boat</Link>
       </PageHead>
       <ErrorNote error={v.error} />

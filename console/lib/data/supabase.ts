@@ -1,10 +1,12 @@
-// Production source: Supabase, through schema v12's console functions and RLS.
+// Production source: Supabase, through schema v13's console functions and RLS.
 import { createBrowserClient } from '@supabase/ssr';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Source } from './source.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
-import type { FleetBoat, Gateway, MeshFrame, Settings, Topic } from '../types.ts';
+import { NO_VILLAGE } from '../village.ts';
+import type { FleetBoat, Gateway, MeshFrame, Settings, Topic, UnknownSource } from '../types.ts';
 
+const SWITCHES = ['console_sos_sound', 'mesh_shared_key'];
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[];
 
 export function supabaseSource(): Source {
@@ -38,6 +40,7 @@ export function supabaseSource(): Source {
       if (q.src != null) query = query.eq('src', q.src);
       if (q.kind) query = query.eq('kind', q.kind);
       if (q.gateway) query = query.eq('gateway_id', q.gateway);
+      if (q.village) query = q.village === NO_VILLAGE ? query.is('village_id', null) : query.eq('village_id', q.village);
       if (q.rejectedOnly) {
         query = query.not('result', 'in', '("ok","duplicate","ignored")').not('result', 'like', 'canceled:%');
       }
@@ -45,7 +48,14 @@ export function supabaseSource(): Source {
       if (error) throw new Error(error.message);
       return (data ?? []) as MeshFrame[];
     },
-    unknownSources: (hours) => rpc('admin_unknown_sources', { p_hours: hours }),
+    async unknownSources(hours, village) {
+      const rows = await rpc<UnknownSource[]>('admin_unknown_sources', { p_hours: hours, p_village: village === NO_VILLAGE ? null : village ?? null });
+      if (village !== NO_VILLAGE) return rows;
+      const { data, error } = await sb().from('mesh_gateways').select('id').not('village_id', 'is', null);
+      if (error) throw new Error(error.message);
+      const placed = new Set((data ?? []).map((g) => g.id));
+      return rows.filter((r) => !placed.has(r.last_gateway));
+    },
     async sosFeed(limit) {
       const rows = await rpc<Array<Record<string, unknown>>>('admin_sos_feed', { p_limit: limit });
       return rows.map((r) => ({ ...r, receivers: Number(r.receivers), accepted: Number(r.accepted) })) as never;
@@ -67,7 +77,7 @@ export function supabaseSource(): Source {
       const s: Settings = { ...DEFAULT_SETTINGS };
       for (const { key, value } of data ?? []) {
         const v = String(value).replace(/"/g, '');
-        (s as unknown as Record<string, unknown>)[key] = key === 'console_sos_sound' ? v === 'true' : Number(v);
+        (s as unknown as Record<string, unknown>)[key] = SWITCHES.includes(key) ? v === 'true' : Number(v);
       }
       return s;
     },
@@ -79,6 +89,10 @@ export function supabaseSource(): Source {
     provisionBoat: (id, src, secretHex) => rpc('admin_provision_boat', { p_boat_id: id, p_src: src, p_secret_hex: secretHex }),
     async unpairBoat(id) { await rpc('admin_unpair_boat', { p_boat_id: id }); },
     async saveGateway(id, f) { await rpc('admin_save_gateway', { p_id: id, p: f }); },
+    async addGateway(id, f) { await rpc('admin_add_gateway', { p_id: id, p: f }); },
+    gatewayKeys: () => rpc('admin_gateway_keys'),
+    async addGatewayKey(id, keyHash, hint) { await rpc('admin_add_gateway_key', { p_id: id, p_key_hash: keyHash, p_hint: hint }); },
+    async cancelGatewayKeys(id) { await rpc('admin_cancel_gateway_keys', { p_id: id }); },
     boatLogs: (ids, from, to) => rpc('admin_boat_logs', { p_boat_ids: ids, p_from: from.toISOString(), p_to: to.toISOString() }),
     subscribe(cb) {
       const on = (t: Topic) => () => cb(t);
