@@ -76,41 +76,23 @@ const DOCS_CSS = `
   background: radial-gradient(circle, currentColor 0%, transparent 60%);
   opacity: 0.35; pointer-events: none;
 }
-@keyframes ledSolid { from,to { opacity: 1; } }
-@keyframes ledOff   { from,to { opacity: 0.08; } }
-@keyframes ledSlow  { 0%,100% { opacity: 0.15; } 50% { opacity: 1; } }
-@keyframes ledFast  { 0%,100% { opacity: 0.1; } 50% { opacity: 1; } }
-@keyframes ledTrip  {
-  0%,100% { opacity: 0.08; }
-  6%,14%,22% { opacity: 1; }
-  10%,18%,26% { opacity: 0.08; }
-}
-@keyframes ledDoub  {
-  0%,100% { opacity: 0.08; }
-  10%,30% { opacity: 1; }
-  20%,40% { opacity: 0.08; }
-}
-@keyframes ledBeat  {
-  0%,100% { opacity: 0.2; }
-  10%,30% { opacity: 1; }
-  20% { opacity: 0.3; }
-}
-@keyframes ledBreath {
-  0%,100% { opacity: 0.25; transform: scale(0.92); }
-  50% { opacity: 1; transform: scale(1); }
-}
-@keyframes ledSingle {
-  0% { opacity: 0.08; } 8% { opacity: 1; } 20% { opacity: 0.08; } 100% { opacity: 0.08; }
-}
-.led-solid  { animation: ledSolid  2s infinite; }
-.led-off    { animation: ledOff    2s infinite; }
-.led-slow   { animation: ledSlow   1.6s ease-in-out infinite; }
-.led-fast   { animation: ledFast   0.35s ease-in-out infinite; }
-.led-triple { animation: ledTrip   2.2s linear infinite; }
-.led-double { animation: ledDoub   1.6s linear infinite; }
-.led-beat   { animation: ledBeat   1.2s linear infinite; }
-.led-breath { animation: ledBreath 2.4s ease-in-out infinite; }
-.led-single { animation: ledSingle 3s linear infinite; }
+/* The codes of firmware/src/node/status_light.cpp. A 40 ms flash is drawn as 120 ms: screens and eyes miss it otherwise. */
+.led { opacity: 0.1; }
+@keyframes ledOne   { 0%,3% { opacity: 1; } 3.1%,100% { opacity: 0.1; } }
+@keyframes ledTwo   { 0%,3%,7.5%,10.5% { opacity: 1; } 3.1%,7.4%,10.6%,100% { opacity: 0.1; } }
+@keyframes ledThree { 0%,3%,7.5%,10.5%,15%,18% { opacity: 1; } 3.1%,7.4%,10.6%,14.9%,18.1%,100% { opacity: 0.1; } }
+@keyframes ledLow   { 0%,3% { opacity: 1; background: ${C.green}; color: ${C.green}; } 3.1%,49.9% { opacity: 0.1; } 50%,55% { opacity: 1; background: ${C.red}; color: ${C.red}; } 55.1%,100% { opacity: 0.1; } }
+@keyframes ledFast  { 0%,40% { opacity: 1; } 41%,100% { opacity: 0.1; } }
+@keyframes ledHold  { 0%,90% { opacity: 1; } 91%,100% { opacity: 0.1; } }
+@keyframes ledSlow  { 0%,50% { opacity: 1; } 51%,100% { opacity: 0.1; } }
+.led-one    { animation: ledOne   4s linear infinite; }
+.led-two    { animation: ledTwo   4s linear infinite; }
+.led-three  { animation: ledThree 4s linear infinite; }
+.led-low    { animation: ledLow   4s linear infinite; }
+.led-sos    { animation: ledFast  0.25s linear infinite; }
+.led-phone  { animation: ledFast  0.2s linear infinite; }
+.led-hold   { animation: ledHold  2s linear infinite; }
+.led-slow   { animation: ledSlow  2s linear infinite; }
 
 .flow-arrow { stroke-dasharray: 6 4; animation: dash 1.4s linear infinite; }
 @keyframes dash { to { stroke-dashoffset: -20; } }
@@ -591,30 +573,23 @@ const SwimLane: React.FC<{
 
 type LedDef = {
     color: string;
-    pattern: 'solid' | 'off' | 'slow' | 'fast' | 'triple' | 'double' | 'beat' | 'breath' | 'single';
+    pattern: 'one' | 'two' | 'three' | 'low' | 'sos' | 'hold' | 'phone' | 'slow';
     name: string;
     condition: string;
     meaning: string;
     user: string;
 };
 
+// Same codes as firmware/src/node/status_light.cpp. Rules and battery cost: docs/boatnode-light.md. For the crew: docs/light-guide.pdf.
 const LED_PATTERNS: LedDef[] = [
-    { color: C.cyan, pattern: 'breath', name: 'Cyan breathing', condition: 'Mesh idle listen, GPS fix, no SOS', meaning: 'Healthy idle. Radio is in CAD listen, GPS locked, battery OK.', user: 'Normal. Nothing to do.' },
-    { color: C.cyan, pattern: 'single', name: 'Cyan single flick', condition: 'Mesh TX in progress', meaning: 'Boat is broadcasting its routine POS frame or forwarding a mesh packet.', user: 'Normal. Visible every ~120 s during a journey.' },
-    { color: C.blue, pattern: 'solid', name: 'Blue solid', condition: 'Owner phone BLE connected', meaning: 'Authenticated owner session active. Config writes allowed.', user: 'Expected when owner phone is near.' },
-    { color: C.blue, pattern: 'slow', name: 'Blue slow pulse', condition: 'Crew phone BLE connected', meaning: 'Authenticated crew session active. SOS + journey allowed, no config.', user: 'Expected when a crew member is paired and onboard.' },
-    { color: C.amber, pattern: 'slow', name: 'Amber slow pulse', condition: 'GPS searching / no fix', meaning: 'NEO-6M has not acquired a 3D fix. Outgoing frames send lat=0, lon=0.', user: 'Wait 30–90 s under open sky. If persistent, check antenna.' },
-    { color: C.amber, pattern: 'double', name: 'Amber double-blink', condition: 'LoRaWAN TX in progress', meaning: 'LMIC owns the radio. Mesh listen paused for ~6 s while RX1/RX2 windows close.', user: 'Brief and routine.' },
-    { color: C.magenta, pattern: 'breath', name: 'Magenta breathing', condition: 'BLE pairing mode', meaning: 'Device is unpaired or just factory-reset. SoftAP/BLE waiting for owner phone.', user: 'Open the BoatNode app and run pair flow.' },
-    { color: C.red, pattern: 'fast', name: 'Red fast pulse', condition: 'SOS ACTIVE', meaning: 'Local SOS state machine is firing. Mesh broadcast running with retry backoff.', user: 'Emergency in progress. Cancel only if false alarm (button long-press or app).' },
-    { color: C.green, pattern: 'slow', name: 'Green slow pulse', condition: 'SOS ACKED · received', meaning: 'Backend received the SOS over a gateway and HMAC-signed an ACK back through mesh.', user: 'Land has been notified. Stand by.' },
-    { color: C.green, pattern: 'solid', name: 'Green solid', condition: 'SOS resolved or false-alarm', meaning: 'Backend marked the incident closed. State machine holds for 5 min then returns to IDLE.', user: 'Help is wrapping up or signal was cleared.' },
-    { color: C.red, pattern: 'solid', name: 'Red solid', condition: 'Battery <10 % mid-SOS', meaning: 'One final SOS attempt budgeted. POS broadcasts halted. Mesh listen still on.', user: 'Critical. Charge or swap cells if possible.' },
-    { color: C.red, pattern: 'triple', name: 'Red triple-blink', condition: 'RFM95 init fail', meaning: 'Radio chip did not respond on boot. Firmware retries 3× then reboots.', user: 'Check antenna seating and SPI wiring. Persistent fail = service.' },
-    { color: C.amber, pattern: 'triple', name: 'Amber triple-blink', condition: 'NVS / storage fail', meaning: 'Preferences write failed. Pairing or sequence number may not survive reboot.', user: 'Power-cycle. If it repeats, flash may need replacement.' },
-    { color: C.red, pattern: 'double', name: 'Red double-blink', condition: 'Critical battery <5 %', meaning: 'Hard shutdown imminent. NVS last_shutdown_reason=LOW_BATT will be written.', user: 'Charge immediately.' },
-    { color: '#ffffff', pattern: 'beat', name: 'White heartbeat', condition: 'Boot self-test passing', meaning: 'Cold-boot sequence: NVS read OK, GPS UART responsive, RFM95 ID matches.', user: 'Visible for ~2 s after power-on.' },
-    { color: '#ffffff', pattern: 'off', name: 'Off / dark', condition: 'SOS canceled · or unit unpowered', meaning: 'Either SOS was acknowledged and aged out, or there is no power.', user: 'If a journey is supposedly active and LED is dark, suspect a brown-out.' },
+    { color: C.green, pattern: 'one', name: 'Green, one flash', condition: 'Tracked', meaning: 'A gateway on land has said that it has a position this boat sent in the last 5 minutes (10 in fleets of more than 162 boats).', user: 'Nothing to do. You are being tracked.' },
+    { color: C.blue, pattern: 'two', name: 'Blue, two flashes', condition: 'Passed on by another boat', meaning: 'A boat nearer land was heard carrying this boat\'s position. Land itself hasn\'t confirmed it.', user: 'Normal far out. Stay within reach of other boats.' },
+    { color: C.amber, pattern: 'three', name: 'Orange, three flashes', condition: 'Not tracked', meaning: 'Nobody has said that they have a recent position: no journey, no GPS fix, no boat or gateway near, or the board isn\'t registered.', user: 'Start the journey in the app. Put the box where it sees the sky. Wait 5 minutes.' },
+    { color: C.red, pattern: 'low', name: 'Then one long red', condition: 'Battery under 20 %', meaning: 'Follows each round of green, blue or orange. The v1 board can\'t measure its battery: there it only shows for an hour after a weak supply restarted the board.', user: 'Charge the box.' },
+    { color: C.red, pattern: 'sos', name: 'Red, fast', condition: 'SOS calling', meaning: 'The call goes out again and again until land answers.', user: 'Stay with the boat. A false alarm: hold the button 3 seconds.' },
+    { color: C.green, pattern: 'hold', name: 'Green, stays on', condition: 'SOS answered', meaning: 'Land\'s signed answer has arrived. Shown for an hour.', user: 'Land has your call. Stay with the boat.' },
+    { color: '#ffffff', pattern: 'phone', name: 'White, fast, 5 seconds', condition: 'Phone connected', meaning: 'A phone has just connected over Bluetooth. Once sign-in exists it covers that too.', user: 'This is the box your phone is talking to.' },
+    { color: C.red, pattern: 'slow', name: 'Red, slow, again and again', condition: 'Radio fault', meaning: 'The radio chip doesn\'t answer at the start. The board restarts and tries again.', user: 'The box is broken. Don\'t go to sea with it.' },
 ];
 
 const LedCard: React.FC<LedDef> = ({ color, pattern, name, condition, meaning, user }) => (
@@ -1274,7 +1249,7 @@ const Docs: React.FC = () => {
                                 lanes={['BOAT', 'MESH', 'GATEWAY', 'BACKEND', 'OWNER']}
                                 height={520}
                                 steps={[
-                                    { from: 'BOAT', to: 'BOAT', label: 'button press → SosState=ACTIVE, LED red-fast', color: C.red },
+                                    { from: 'BOAT', to: 'BOAT', label: 'button press → SosState=ACTIVE, LED fast red', color: C.red },
                                     { from: 'BOAT', to: 'BOAT', label: 'build SosPkt, sign HMAC[:4]' },
                                     { from: 'BOAT', to: 'MESH', label: 'TX SOS · 36 B · t=0', color: C.red },
                                     { from: 'MESH', to: 'MESH', label: 'RBSF flood, TTL=4, jitter 50–200 ms' },
@@ -1285,7 +1260,7 @@ const Docs: React.FC = () => {
                                     { from: 'BACKEND', to: 'GATEWAY', label: 'AckPkt downlink to GW', color: C.green },
                                     { from: 'GATEWAY', to: 'MESH', label: 'GW retransmits ACK to mesh', color: C.green },
                                     { from: 'MESH', to: 'BOAT', label: 'flood ACK, hdr.dest=originator', color: C.green },
-                                    { from: 'BOAT', to: 'BOAT', label: 'HMAC ok → SosState=ACKED, LED green', color: C.green },
+                                    { from: 'BOAT', to: 'BOAT', label: 'HMAC ok → SosState=ACKED, LED green stays on', color: C.green },
                                 ]}
                             />
 
@@ -1331,7 +1306,7 @@ const Docs: React.FC = () => {
                                 lanes={['USER', 'BOAT', 'MESH', 'BACKEND']}
                                 steps={[
                                     { from: 'USER', to: 'BOAT', label: 'app button or long-press SOS · CREW = own-only' },
-                                    { from: 'BOAT', to: 'BOAT', label: 'SosState=CANCELED, LED off', color: C.red },
+                                    { from: 'BOAT', to: 'BOAT', label: 'SosState=CANCELED, LED back to its calm code', color: C.red },
                                     { from: 'BOAT', to: 'MESH', label: 'TX CANCEL once', color: C.amber },
                                     { from: 'MESH', to: 'BACKEND', label: 'gateway uplinks', color: C.cyan },
                                     { from: 'BACKEND', to: 'BACKEND', label: "UPDATE sos_signals SET status='canceled'" },
@@ -1431,16 +1406,17 @@ const Docs: React.FC = () => {
                             id="led"
                             kicker="03 / UX"
                             title="LED Status Reference"
-                            lead="The buoy has exactly one user interface: a single WS2812 pixel and a long-press button. Every operating state of the system is encoded as a colour + blink pattern. Learn this card and you can diagnose a node from a hundred metres of open water."
+                            lead="The box has one light and one button. Eight codes, told apart by how many flashes and how long as well as by colour. The calm ones are 40 ms flashes every 4 seconds, so the light is dark almost all the time and costs next to nothing."
                         >
                             <div className="grid md:grid-cols-2 xl:grid-cols-3 gap-4">
                                 {LED_PATTERNS.map((l) => <LedCard key={l.name} {...l} />)}
                             </div>
 
                             <Callout tone="cyan" label="Reading priority">
-                                Red beats green beats blue beats amber beats cyan. If two conditions overlap
-                                (e.g. SOS active and battery low), the higher-priority pattern wins. Cyan
-                                breathing is the default "everything's fine, leave me alone" pattern.
+                                SOS calling comes first, then its answer, then a phone that has just connected,
+                                then green, blue or orange. Low battery hides nothing: its long red follows the
+                                calm code. White for a second means that the box is starting. No light at all for
+                                10 seconds means that it is off or empty.
                             </Callout>
                         </Section>
 

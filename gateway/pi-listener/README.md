@@ -17,6 +17,8 @@ What it does
   fleet should send, and 8 of the boats it hears directly, in turn. Boats use this
   to decide whether they're in range. Right after it, a map of whose locations of
   the last send cycle have arrived, so that boats carry again only what is missing.
+- Says in both whether it reaches the backend. After 2 minutes without it the boats in range stop showing
+  "you're being tracked" (their light, `docs/boatnode-light.md`). What it hears meanwhile still goes up later.
 - With other Pis on the coast, sends both in a second of its own, set by its number (see
   "Another village's Pi").
 - Sends land's signed answer to an SOS as soon as the backend returns it, again
@@ -102,7 +104,7 @@ console gives it the number again.
 
 Nothing is cut off on the way: the shared key goes on working until you turn it off.
 
-1. Update the listener: copy `boatnode_gw` again (step 3 of the install) and restart. The console shows version 0.4.0.
+1. Update the listener: copy `boatnode_gw` again (step 3 of the install) and restart. The console shows version 0.5.0.
 2. In the console, set the Pi's village and position, then press Make its key, and put the lines on the Pi as above. Restart.
 3. The console now says it signs in with its own key. From then on the shared key no longer works for that Pi's id.
 4. When every Pi has its own, turn the shared key off at the bottom of Gateways. It names any Pi that would be cut off.

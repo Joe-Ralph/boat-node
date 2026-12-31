@@ -6,6 +6,7 @@
 #include <unity.h>
 #include <string.h>
 #include <algorithm>
+#include <map>
 #include <set>
 #include <utility>
 #include <vector>
@@ -30,6 +31,12 @@ struct Sim {
   std::set<std::pair<uint16_t, uint16_t>> land_loc;   // (src, seq) of locations land got
   std::set<uint16_t> land_srcs;                       // boats land has a location for
   std::set<uint16_t> land_srcs_with_position;
+  std::map<std::pair<uint16_t, uint16_t>, uint32_t> true_locs;   // (src, seq) of locations that say where a boat is, and when it sent them
+  std::map<uint16_t, uint32_t> land_newest;           // when the newest of those that land has was sent
+  void landed(uint16_t src, uint16_t seq) {
+    const auto it = true_locs.find({src, seq});
+    if (it != true_locs.end() && it->second >= land_newest[src]) land_newest[src] = it->second;
+  }
   int land_sos = 0, land_cancel = 0;
   uint32_t airtime_frames = 0;
   int      gps_boats = 0;                              // the first so many boats have GPS time
@@ -53,10 +60,12 @@ struct Sim {
       s->land_loc.insert({f.hdr.src, f.hdr.seq});
       s->land_srcs.insert(f.hdr.src);
       if (f.hdr.flags & FLAG_JOURNEY) s->land_srcs_with_position.insert(f.hdr.src);
+      s->landed(f.hdr.src, f.hdr.seq);
       for (uint8_t i = 0; i < f.n_entries; ++i) {
         s->land_loc.insert({f.entries[i].src, f.entries[i].seq});
         s->land_srcs.insert(f.entries[i].src);
         s->land_srcs_with_position.insert(f.entries[i].src);
+        s->landed(f.entries[i].src, f.entries[i].seq);
       }
     }
     if (f.hdr.type == PKT_SOS) s->land_sos++;
@@ -87,7 +96,11 @@ struct Sim {
     flying.push_back({t + airtime_ms(len), from, std::vector<uint8_t>(buf, buf + len)});
     busy_until[from] = t + airtime_ms(len);
     if (from >= GW) sent_by_land.push_back({from, t, airtime_ms(len)});
-    if (from < GW && (buf[2] == PKT_POS || buf[2] == PKT_RELAY || buf[2] == PKT_PACK)) sent_locations.push_back({from, t, airtime_ms(len)});
+    if (from < GW && (buf[2] == PKT_POS || buf[2] == PKT_RELAY || buf[2] == PKT_PACK)) {
+      sent_locations.push_back({from, t, airtime_ms(len)});
+      Frame f;
+      if (decode(buf, len, &f) == DecOk && f.hdr.flags & FLAG_JOURNEY && f.hdr.flags & FLAG_GPS_FIX) true_locs[{f.hdr.src, f.hdr.seq}] = t;
+    }
   }
   void deliver(int from, const uint8_t* buf, size_t len) {
     const uint32_t began = t - airtime_ms(len);
@@ -149,7 +162,7 @@ void test_out_of_range_boats_reach_land_through_in_range_boat() {
   TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(1)));
   TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(2)));
   TEST_ASSERT_TRUE(s.boats[0].stats().relayed_entries >= 6);
-  TEST_ASSERT_EQUAL((int)LedPattern::RELAYED, (int)s.boats[1].led(s.t));
+  TEST_ASSERT_EQUAL((int)LightCode::PASSED_ON, (int)s.boats[1].light(s.t));
   // Land acked what A carried, so A's table doesn't grow.
   TEST_ASSERT_TRUE(s.boats[0].relay_backlog() <= 2);
 }
@@ -202,7 +215,7 @@ void test_sos_from_out_of_range_gets_signed_answer() {
   TEST_ASSERT_TRUE(s.land_sos >= 1);
   TEST_ASSERT_TRUE(s.gw.sos_acked() >= 1);
   TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[2].sos_phase());
-  TEST_ASSERT_EQUAL((int)LedPattern::SOS_ACKED, (int)s.boats[2].led(s.t));
+  TEST_ASSERT_EQUAL((int)LightCode::SOS_ANSWERED, (int)s.boats[2].light(s.t));
   TEST_ASSERT_EQUAL(0, (int)s.gw.sos_bad_sig());
 }
 
@@ -771,6 +784,97 @@ void test_restart_does_not_repeat_sequence_numbers() {
   TEST_ASSERT_TRUE(fresh >= 11);
 }
 
+// ---- the status light in a fleet: docs/boatnode-light.md
+
+static LightCode light_of(Sim& s, int i) { return s.boats[i].light(s.t); }
+
+// A boat sails away from land, first to where only a neighbour hears it, then to where nobody does.
+void test_light_follows_a_boat_out_to_sea() {
+  Sim& s = *sim;
+  s.setup(2);
+  s.gps_boats = 2;
+  s.both(0, GW, true); s.both(1, GW, true); s.both(0, 1, true);
+  TEST_ASSERT_EQUAL((int)LightCode::NOT_TRACKED, (int)light_of(s, 1));       // nobody has heard it yet
+  s.run_s(4 * 60);
+  TEST_ASSERT_EQUAL((int)LightCode::TRACKED, (int)light_of(s, 1));
+
+  s.both(1, GW, false);
+  s.run_s(7 * 60);
+  TEST_ASSERT_EQUAL((int)LightCode::PASSED_ON, (int)light_of(s, 1));
+  TEST_ASSERT_EQUAL((int)LightCode::TRACKED, (int)light_of(s, 0));
+
+  s.both(0, 1, false);
+  const uint32_t left = s.t;
+  while (light_of(s, 1) != LightCode::NOT_TRACKED && s.t - left < 20 * 60000) s.step();
+  TEST_ASSERT_TRUE(s.t - left <= PROOF_MAX_AGE_MS + 1000);                   // within 5 minutes
+}
+
+// The green flash may never say more than land knows. Eight boats, links that come and go, some without a fix for a
+// while, some ending their journey: whenever a boat shows it, land has a position of it from the last 5 minutes.
+void test_tracked_is_never_shown_without_a_position_on_land() {
+  uint32_t rnd = 12345;
+  auto r = [&](uint32_t n) { rnd ^= rnd << 13; rnd ^= rnd >> 17; rnd ^= rnd << 5; return rnd % n; };
+  uint32_t shown = 0, passed = 0, passed_and_there = 0, dark_but_there = 0, checks = 0;
+  for (int run = 0; run < 6; ++run) {
+    Sim s;
+    s.setup(8, true, 1 + run % 2);
+    s.gps_boats = 8;
+    bool journey[8], fix[8];
+    for (int i = 0; i < 8; ++i) journey[i] = fix[i] = true;
+    for (int minute = 0; minute < 90; ++minute) {
+      const int a = r(8), b = r(8);
+      s.both(a, GW + r(s.n_gw), r(3) == 0);
+      if (a != b) s.both(a, b, r(3) != 0);
+      if (r(6) == 0) { fix[b] = !fix[b]; s.boats[b].set_fix(fix[b], 95000000, 792000000, 0, 0); }
+      if (r(10) == 0) { journey[a] = !journey[a]; s.boats[a].set_journey(journey[a]); }
+      for (int k = 0; k < 60; ++k) {
+        s.run_s(1);
+        for (int i = 0; i < 8; ++i) {
+          const auto at = s.land_newest.find(Sim::src_of(i));
+          const bool there = at != s.land_newest.end() && at->second && s.t - at->second <= PROOF_MAX_AGE_MS + 1000;
+          const LightCode c = light_of(s, i);
+          ++checks;
+          if (c == LightCode::TRACKED) { ++shown; TEST_ASSERT_TRUE(there); TEST_ASSERT_TRUE(journey[i]); }
+          if (c == LightCode::PASSED_ON) { ++passed; passed_and_there += there; TEST_ASSERT_TRUE(journey[i]); }
+          if (c == LightCode::NOT_TRACKED && journey[i] && there) ++dark_but_there;
+        }
+      }
+    }
+  }
+  TEST_ASSERT_TRUE(shown > checks / 5);                    // and it is shown a good part of the time
+  TEST_ASSERT_TRUE(passed > checks / 50);
+  TEST_ASSERT_TRUE(passed_and_there * 10 >= passed * 9);   // "passed on" is no proof, but mostly true
+  TEST_ASSERT_TRUE(dark_but_there < checks / 5);
+}
+
+// The village's internet goes down: the Pi still hears the boats, but nobody on land sees them.
+void test_light_when_the_pi_has_no_internet() {
+  Sim& s = *sim;
+  s.setup(2);
+  s.gps_boats = 2;
+  s.both(0, GW, true); s.both(1, GW, true); s.both(0, 1, true);
+  s.run_s(4 * 60);
+  TEST_ASSERT_EQUAL((int)LightCode::TRACKED, (int)light_of(s, 0));
+  s.gw.set_offline(true);
+  s.run_s(6 * 60);
+  TEST_ASSERT_TRUE(light_of(s, 0) != LightCode::TRACKED && light_of(s, 1) != LightCode::TRACKED);
+  TEST_ASSERT_EQUAL((int)LinkPhase::IN_RANGE, (int)s.boats[0].link(s.t));    // the mesh goes on as before
+  s.gw.set_offline(false);
+  s.run_s(2 * 60);
+  TEST_ASSERT_EQUAL((int)LightCode::TRACKED, (int)light_of(s, 0));
+}
+
+// With a second Pi that has internet, that one's word counts.
+void test_light_when_one_of_two_pis_has_no_internet() {
+  Sim& s = *sim;
+  s.setup(1, true, 2);
+  s.gps_boats = 1;
+  s.both(0, GW, true); s.both(0, GW + 1, true);
+  s.gw.set_offline(true);
+  s.run_s(6 * 60);
+  TEST_ASSERT_EQUAL((int)LightCode::TRACKED, (int)light_of(s, 0));
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_out_of_range_boats_reach_land_through_in_range_boat);
@@ -809,5 +913,9 @@ int main(int, char**) {
   RUN_TEST(test_a_crowd_of_callers_gets_through_one_boat);
   RUN_TEST(test_without_a_clock_boats_send_at_random);
   RUN_TEST(test_restart_does_not_repeat_sequence_numbers);
+  RUN_TEST(test_light_follows_a_boat_out_to_sea);
+  RUN_TEST(test_tracked_is_never_shown_without_a_position_on_land);
+  RUN_TEST(test_light_when_the_pi_has_no_internet);
+  RUN_TEST(test_light_when_one_of_two_pis_has_no_internet);
   return UNITY_END();
 }

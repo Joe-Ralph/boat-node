@@ -110,6 +110,8 @@ Edit values near the top of the sketch:
 ---
 
 ## LED mapping (user-facing)
+
+> For this old prototype only. The boxes with the v1 board: [docs/boatnode-light.md](../docs/boatnode-light.md).
 - **Double short blue (repeat):** Not paired, ready to pair.
 - **Long blue (3s):** Pairing successful.
 - **Solid green:** LoRaWAN reachable **and** mesh active.

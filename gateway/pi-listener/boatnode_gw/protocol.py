@@ -21,6 +21,7 @@ FLAG_RELAY_REQ = 0x02
 FLAG_JOURNEY = 0x04
 FLAG_GPS_FIX = 0x08
 FLAG_LOW_BATT = 0x10
+FLAG_LAND_OFFLINE = 0x10              # the same bit in a frame from land: this Pi can't pass on what it hears
 CYCLE_SHIFT = 5                      # bits 5-7: length of the fleet's send cycle, see CYCLE_BLOCKS
 
 # The slot clock (firmware/src/mesh/constants.h, "Slots"): UTC in 30 s blocks. Each begins with land's window.

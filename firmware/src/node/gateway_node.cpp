@@ -145,6 +145,7 @@ void GatewayNode::send_beacon(uint32_t now_ms) {
   h.type = PKT_BEACON; h.src = src_; h.seq = ++beacon_seq_; h.ts = unix_now(now_ms);
   h.ttl = 1;                                            // beacons are never repeated
   h.flags = clock_.ok() && boats ? cycle_flags(cycle_) : 0;      // no clock, no slots; nobody heard yet: boats keep the cycle they have
+  if (offline_) h.flags |= FLAG_LAND_OFFLINE;
   uint8_t out[MAX_FRAME_LEN];
   const size_t n = encode_beacon(h, direct, nd, relayed, nr, out);
   txq_.push(PRIO_CONTROL, out, n);

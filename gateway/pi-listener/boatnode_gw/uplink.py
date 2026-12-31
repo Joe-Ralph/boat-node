@@ -28,6 +28,7 @@ log = logging.getLogger("boatnode_gw")
 SPOOL_MAX_LINES = 50_000
 BATCH_MAX = 50
 HEARTBEAT_S = 60.0
+OFFLINE_AFTER_S = 120.0               # the console calls a gateway down after the same 2 minutes
 
 
 class Uplink:
@@ -120,6 +121,10 @@ class Uplink:
             except ValueError:
                 pass
         return None
+
+    def offline(self, now: float) -> bool:
+        """Nothing gets through to the backend: since the start, or for a while now."""
+        return self.last_post_at == 0.0 or (self.failures > 0 and now - self.last_post_at > OFFLINE_AFTER_S)
 
     def _after_post(self, ok: bool, now: float) -> bool:
         if not ok:
