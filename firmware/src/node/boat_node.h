@@ -73,6 +73,8 @@ public:
   uint8_t    cycle_code() const { return cycle_; }
   uint16_t   slot() const { return slot_; }
   bool       slotted() const { return clock_.ok(); }
+  // How long until our next location goes out (ms); 0 if that isn't known. The GPS receiver sleeps by it.
+  uint32_t   next_location_in(uint32_t now_ms) const;
 
 private:
   BoatConfig  cfg_;

@@ -3,6 +3,7 @@
 // All protocol decisions live in node/BoatNode (hardware-free, host-tested).
 // This file only wires it to the radio, GPS, button, status light, battery
 // sense, Bluetooth and the clock. No delay() in the radio path.
+// What rests when, to save the battery: docs/boatnode-battery.md.
 
 #include <Arduino.h>
 #include <Preferences.h>
@@ -17,6 +18,7 @@
 #include "app/board.h"
 #include "app/lora_radio.h"
 #include "node/boat_node.h"
+#include "node/gps_schedule.h"
 
 #ifndef DEFAULT_JOURNEY_ACTIVE
 #define DEFAULT_JOURNEY_ACTIVE 0
@@ -33,6 +35,9 @@ constexpr uint32_t SOS_HOLD_MS       = 3000;   // hold the button 3 s for SOS / 
 constexpr uint32_t BATT_EVERY_MS     = 10000;
 constexpr uint32_t BLE_NOTIFY_MS     = 1000;
 constexpr uint32_t GPS_FIX_MAX_AGE_MS = 10000;
+constexpr uint32_t CPU_MHZ           = 80;     // the least that Bluetooth works with
+constexpr uint32_t LOOP_REST_MS      = 5;      // between two turns of loop(); a frame from the radio ends it
+constexpr uint16_t BLE_CALL_EVERY    = 1600;   // in 0.625 ms: once a second. The library's own is every 20 to 40 ms
 
 // Same service/characteristics as the earlier firmware so the app keeps working.
 #define SERVICE_UUID   "4fafc201-1fb5-459e-8fcc-c5c9c331914b"
@@ -43,6 +48,7 @@ LoraRadio      radio;
 BoatNode       node;
 StatusLight    light;
 TinyGPSPlus    gps;
+GpsSchedule    gpsPlan;
 HardwareSerial gpsSerial(1);
 Preferences    prefs;
 
@@ -50,6 +56,7 @@ BLECharacteristic* dataChar = nullptr;
 volatile bool bleConnected = false;
 volatile bool phoneCame = false;        // set from the BLE task, shown in loop()
 volatile int  pendingJourney = -1;      // set from the BLE task, applied in loop()
+bool gpsLost = false;                   // the receiver once slept and never woke: it stays on from then on
 bool supplyDipped = false;              // this start came after a brownout
 
 uint16_t savedSosSeq = 0;
@@ -101,6 +108,7 @@ uint32_t daysFromCivil(int y, unsigned m, unsigned d) {
 void pumpGps(uint32_t now) {
   while (gpsSerial.available()) gps.encode(gpsSerial.read());
 
+  const bool position = gps.location.isUpdated();   // a new one came in
   const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
   node.set_fix(fix,
                (int32_t)(gps.location.lat() * 1e7),
@@ -112,7 +120,25 @@ void pumpGps(uint32_t now) {
       gps.time.isValid() && gps.date.year() >= 2024) {
     const uint32_t unix_s = daysFromCivil(gps.date.year(), gps.date.month(), gps.date.day()) * 86400u +
                             gps.time.hour() * 3600u + gps.time.minute() * 60u + gps.time.second();
-    node.set_unix_time(unix_s, now);
+    if (position || gpsPlan.untouched()) node.set_unix_time(unix_s, now);
+  }
+  static uint32_t sentences = 0;
+  if (gps.passedChecksum() != sentences) { sentences = gps.passedChecksum(); gpsPlan.heard(position, now); }
+}
+
+// Lets the receiver sleep between our sends. The button wakes it 3 s before that is an SOS: mostly enough for a new position.
+void restGps(uint32_t now) {
+  const bool needed = node.sos_phase() == SosPhase::ACTIVE || bleConnected || digitalRead(PIN_BUTTON) == LOW;
+  const auto what = gpsPlan.tick(needed, node.next_location_in(now), now);
+  if (gpsPlan.lost() && !gpsLost) prefs.putBool("gps_lost", gpsLost = true);
+  switch (what) {
+    case GpsSchedule::Do::NOTHING: break;
+    case GpsSchedule::Do::WAKE:    gpsSerial.write((uint8_t)0xFF); break;
+    case GpsSchedule::Do::SLEEP: {
+      uint8_t msg[GPS_SLEEP_LEN];
+      gpsSerial.write(msg, gps_sleep_message(gpsPlan.sleep_ms(), msg));
+      break;
+    }
   }
 }
 
@@ -207,6 +233,8 @@ void startBle() {
   cmd->setCallbacks(new CmdCB());
   svc->start();
   BLEDevice::getAdvertising()->addServiceUUID(SERVICE_UUID);
+  BLEDevice::getAdvertising()->setMinInterval(BLE_CALL_EVERY);
+  BLEDevice::getAdvertising()->setMaxInterval(BLE_CALL_EVERY);
   BLEDevice::getAdvertising()->start();
 }
 
@@ -225,7 +253,7 @@ void notifyBle(uint32_t now) {
 // ---------------------------------------------------------------------------
 // USB provisioning (needs the board on a cable, so physical access).
 //   ID?                          -> "ID <mesh id>"
-//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.. light=.."
+//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.. light=.. gps=.."
 //                                   (the admin console's "Read board over USB")
 //   PROVISION <id> <32 hex>      -> stores id + secret, replies "OK", restarts
 // tools/provision_boat.py drives this and registers the same values in Supabase.
@@ -245,11 +273,12 @@ void handleUsbLine(const char* line) {
   }
   if (strcmp(line, "STATUS?") == 0) {
     const uint32_t now = millis();
-    const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
-    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d light=%s\n",
+    const bool fix = gps.location.isValid() && gps.location.age() < 60000;     // it may be asleep
+    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d light=%s gps=%s\n",
                   (unsigned)node.src(), BOATNODE_FW_VERSION, prefs.isKey("mesh_src_id") ? 1 : 0,
                   fix ? 1 : 0, (unsigned)gps.satellites.value(), (int)readBatteryPct(),
-                  linkText(now), node.journey() ? 1 : 0, light_name(node.light(now)));
+                  linkText(now), node.journey() ? 1 : 0, light_name(node.light(now)),
+                  gpsPlan.always_on() ? "wont-sleep" : gpsPlan.asleep() ? "asleep" : "on");
     return;
   }
   unsigned id = 0;
@@ -265,6 +294,7 @@ void handleUsbLine(const char* line) {
     prefs.putUInt("mesh_src_id", id);
     prefs.putBytes("hmac_secret", key, 16);
     prefs.putUShort("last_sos_seq", 0);
+    prefs.putBool("gps_lost", false);                // perhaps it got another receiver
     Serial.println("OK");
     Serial.flush();
     delay(100);
@@ -312,9 +342,24 @@ void pumpRadio(uint32_t now) {
   node.tx_done();
 }
 
+// ---------------------------------------------------------------------------
+// Rest: the chip waits between two turns of loop() instead of going round and round
+// ---------------------------------------------------------------------------
+TaskHandle_t loopHandle = nullptr;
+
+void IRAM_ATTR endRest() {
+  BaseType_t higher = pdFALSE;
+  if (loopHandle) vTaskNotifyGiveFromISR(loopHandle, &higher);
+  if (higher == pdTRUE) portYIELD_FROM_ISR();
+}
+
+void rest() { ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(LOOP_REST_MS)); }
+
 }  // namespace
 
 void setup() {
+  setCpuFrequencyMhz(CPU_MHZ);
+  loopHandle = xTaskGetCurrentTaskHandle();            // Arduino runs setup() and loop() in the same one
   Serial.begin(115200);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
   writeLight(Rgb{20, 20, 20});                       // white and steady: starting
@@ -324,7 +369,7 @@ void setup() {
   loadIdentity(cfg);
 
   bool ok = false;
-  for (int i = 0; i < 3 && !ok; ++i) { ok = radio.begin(); if (!ok) delay(500); }
+  for (int i = 0; i < 3 && !ok; ++i) { ok = radio.begin(endRest); if (!ok) delay(500); }
   if (!ok) {
     // Slow red, again after each restart: the box is broken. An SOS is red too, but fast.
     for (int i = 0; i < 3; ++i) { writeLight(Rgb{120, 0, 0}); delay(1000); writeLight(Rgb{}); delay(1000); }
@@ -334,6 +379,9 @@ void setup() {
   gpsSerial.setRxBufferSize(1024);                   // covers a 0.6 s blocking send at 9600 baud
   gpsSerial.begin(GPS_BAUD, SERIAL_8N1, PIN_GPS_RX, PIN_GPS_TX);
   analogReadResolution(12);
+
+  gpsLost = prefs.getBool("gps_lost", false);
+  gpsPlan.begin(millis(), gpsLost);
 
   node.begin(cfg, millis());
   // A crash, a watchdog reset or a dip in the supply at sea must not end the
@@ -375,4 +423,6 @@ void loop() {
   pumpRadio(now);
   showLight(now);
   notifyBle(now);
+  restGps(now);
+  rest();
 }

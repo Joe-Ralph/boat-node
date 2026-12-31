@@ -9,7 +9,8 @@
 
 class LoraRadio {
 public:
-  bool begin();
+  // `woken` is called from the radio's interrupt, when a frame has come in: it has to be in IRAM.
+  bool begin(void (*woken)() = nullptr);
 
   // A frame arrived since the last call. Copies it to buf and returns its
   // length (0 if nothing, or if it was damaged). snr/rssi are set on success.
