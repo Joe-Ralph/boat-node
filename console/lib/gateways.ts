@@ -20,13 +20,15 @@ export function distanceKm(a: Placed, b: Placed): number | null {
   return Math.hypot(x, y) * 6371;
 }
 
-const numbersOf = (g: Gateway) => [g.mesh_src, g.src_reported].filter((n): n is number => n != null);
+/** A number chosen here is that Pi's until it is given back. One that a Pi merely uses is free again a week after it was last heard. */
+const numbersOf = (g: Gateway, now: number) => [g.src_assigned ? g.mesh_src : null, ...((minutesSince(g.last_seen, now) ?? Infinity) < 7 * 24 * 60 ? [g.mesh_src, g.src_reported] : [])]
+  .filter((n): n is number => n != null);
 
 /** Numbers no other Pi has, the best first: the one whose turn is used farthest away. A Pi with no position counts as near. */
-export function freeNumbers(all: Gateway[], me: Placed & { id?: string }): number[] {
+export function freeNumbers(all: Gateway[], me: Placed & { id?: string }, now: number): number[] {
   const others = all.filter((g) => g.id !== me.id);
-  const taken = new Set(others.flatMap(numbersOf));
-  const room = (n: number) => Math.min(Infinity, ...others.filter((g) => numbersOf(g).some((m) => turnOf(m) === turnOf(n)))
+  const taken = new Set(others.flatMap((g) => numbersOf(g, now)));
+  const room = (n: number) => Math.min(Infinity, ...others.filter((g) => numbersOf(g, now).some((m) => turnOf(m) === turnOf(n)))
     .map((g) => distanceKm(me, g) ?? 0));
   const out: number[] = [];
   for (let n = GATEWAY_MIN; n <= GATEWAY_MAX; n++) if (!taken.has(n)) out.push(n);
@@ -43,7 +45,9 @@ export function gatewayNotes(g: Gateway, all: Gateway[], s: Settings, now: numbe
 
   const refused = minutesSince(g.refused_at, now);
   if (refused != null && refused < 24 * 60) {
-    if (!gatewayUp(g, s, now) && (g.last_seen == null || g.refused_at! > g.last_seen)) {
+    const since = g.last_seen == null ? Infinity : Date.parse(g.refused_at!) - Date.parse(g.last_seen);
+    // Cancelled just now it still shows as up. Another Pi with an old key is turned away while this one goes on reporting.
+    if (since > 0 && (!gatewayUp(g, s, now) || (g.refused_why === 'key_cancelled' && since > 30000))) {
       const why = { key_cancelled: 'its key was cancelled or replaced', has_own_key: 'it still sends the shared key, but this Pi has a key of its own',
                     shared_key_off: 'the shared key is turned off and it has no key of its own' }[g.refused_why ?? ''] ?? 'its key is wrong';
       add('refused', 'bad', `Land turned it away ${ago(g.refused_at, now)}: ${why}. What it hears waits on the Pi, and no SOS gets an answer through it. Make a new key and put it on the Pi.`);
@@ -54,7 +58,7 @@ export function gatewayNotes(g: Gateway, all: Gateway[], s: Settings, now: numbe
 
   const uses = g.src_reported ?? g.mesh_src;
   const recent = all.filter((o) => o.id !== g.id && (minutesSince(o.last_seen, now) ?? Infinity) < 24 * 60);
-  if (uses != null) {
+  if (uses != null && (g.last_seen == null || minutesSince(g.last_seen, now)! < 24 * 60)) {
     const twin = recent.find((o) => (o.src_reported ?? o.mesh_src) === uses);
     const near = recent.map((o) => ({ o, n: o.src_reported ?? o.mesh_src, km: distanceKm(g, o) }))
       .find((x) => x.n != null && x.n !== uses && turnOf(x.n) === turnOf(uses) && x.km != null && x.km < SAME_TURN_KM);

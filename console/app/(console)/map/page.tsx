@@ -1,5 +1,5 @@
 'use client';
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
 import { useData, useGateways } from '@/lib/data/context.tsx';
 import { useFleetView } from '@/lib/data/views.ts';
@@ -29,18 +29,25 @@ function MapPage() {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const asked = useRef(0);                               // the newest history asked for; an older answer is dropped
   const load = async (id = boat, f = from, t = to) => {
     const a = new Date(f), b = new Date(t);
     if (!(a < b)) { setErr('Pick a start before the end.'); return; }
+    const mine = ++asked.current;
     setBusy(true); setErr(null);
     try {
       const pts = await source.boatLogs(id ? [id] : village ? v.boats.map((x) => x.id) : null, a, b);
+      if (mine !== asked.current) return;
       setTrack(pts); setAt(pts.length ? Date.parse(pts[pts.length - 1].recorded_at) : null);
-    } catch (e) { setErr(friendlyError(e)); } finally { setBusy(false); }
+    } catch (e) { if (mine === asked.current) setErr(friendlyError(e)); } finally { if (mine === asked.current) setBusy(false); }
   };
   // Another village picked: its boats, not the last one's track.
-  const [trackOf, setTrackOf] = useState(village);
-  if (trackOf !== village) { setTrackOf(village); if (track && !boat) { setTrack(null); setAt(null); } }
+  const trackOf = useRef(village);
+  useEffect(() => {
+    if (trackOf.current === village) return;
+    trackOf.current = village; asked.current++;
+    setBoat(''); setTrack(null); setAt(null); setBusy(false);
+  }, [village]);
   // Arriving from a boat page shows that boat's last 24 hours.
   useEffect(() => {
     const id = params.get('boat');

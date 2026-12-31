@@ -13,7 +13,7 @@ function Frames() {
   const params = useSearchParams();
   const v = useFleetView();
   const gws = useGateways();
-  const { village } = useData();
+  const { village, me } = useData();
   const villages = useVillages();
   const [src, setSrc] = useState(params.get('src') ?? '');
   const [kind, setKind] = useState<FrameKind | ''>('');
@@ -22,12 +22,17 @@ function Frames() {
   const [paused, setPaused] = useState<MeshFrame[] | null>(null);
   const [picked, setPicked] = useState<MeshFrame | null>(null);
 
+  const [shownFor, setShownFor] = useState(village);
+  if (shownFor !== village) { setShownFor(village); setPaused(null); setPicked(null); }        // not one village's rows under another's name
+
+  // A village admin's own village goes along too: the database allows no other, and finds the rows faster by it.
+  const only = village ?? (me?.role === 'land_admin' ? me.village_id : null);
   // A picked boat or board shows wherever it belongs: links to it come from other screens.
   const query: FrameQuery = useMemo(() => ({
     limit: 200, ...(src && /^\d+$/.test(src) ? { src: Number(src) } : {}), ...(kind ? { kind } : {}),
     ...(gateway ? { gateway } : {}), ...(rejectedOnly ? { rejectedOnly: true } : {}),
-    ...(village && !src ? { village } : {}),
-  }), [src, kind, gateway, rejectedOnly, village]);
+    ...(only && !src ? { village: only } : {}),
+  }), [src, kind, gateway, rejectedOnly, only]);
   const live = useLive(Q.frames(query));
   const shown = paused ?? live.data ?? [];
   const provisioned = v.boats.filter((b) => b.mesh_src_id != null).sort((a, z) => a.name.localeCompare(z.name));
@@ -67,7 +72,7 @@ function Frames() {
       {paused ? <p className="notice" role="status">Paused. New frames keep arriving; press Resume to see them.</p> : null}
       <div className="cols">
         <section className="card" style={{ flexGrow: 2, paddingTop: 6 }} aria-label="Frames">
-          <FrameTable frames={shown} nameOf={v.nameOf} selected={picked?.id} onSelect={setPicked} empty="No frames match." />
+          <FrameTable frames={shown} nameOf={v.nameOf} selected={picked?.id} onSelect={setPicked} empty={live.loading ? 'Loading frames…' : 'No frames match.'} />
         </section>
         {picked ? <FrameInspector f={picked} nameOf={v.nameOf} onClose={() => setPicked(null)} /> : null}
       </div>

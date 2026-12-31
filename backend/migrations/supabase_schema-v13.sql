@@ -12,9 +12,15 @@
 --   * The same location from two Pis at the same moment is stored once.
 --   * The next free mesh id comes from the numbers that fit the radio's 30 s plan.
 --
+--   * Nobody can make themselves super admin any more. (Until now a signed-in user could, by changing their own
+--     profile, and super admins make the keys.)
+--
+-- Apply this first, then deploy mesh-ingest, then the console. The other way round works too.
 -- Revert: backend/migration_reverts/revert_schema-v13.sql
 
 begin;
+-- Pis post all the time. Don't make them queue up behind this if something else holds the tables: fail, and try again.
+set local lock_timeout = '5s';
 
 -------------------------------------------------------------------------------
 -- 1. Gateways: number, keys, sign-in
@@ -27,6 +33,9 @@ alter table public.mesh_gateways
   add column if not exists last_auth     text check (last_auth in ('own', 'shared')),
   add column if not exists refused_at    timestamptz,                      -- last turned away
   add column if not exists refused_why   text;
+
+-- Until a Pi reports again, the number it had is the one it uses.
+update public.mesh_gateways set src_reported = mesh_src where src_reported is null;
 
 create table if not exists public.mesh_gateway_keys (
   id             uuid primary key default gen_random_uuid(),
@@ -155,10 +164,28 @@ begin
   return new;
 end $$;
 
-update public.mesh_frames f
-   set village_id = coalesce((select b.village_id from public.boats b where b.id = f.boat_id),
-                             case when f.boat_id is null then (select g.village_id from public.mesh_gateways g where g.id = f.gateway_id) end)
- where f.village_id is null;
+-- A boat or a Pi that gets another village takes its kept packets along, so that the picker shows what the admins there see.
+create or replace function public.mesh_frames_follow_village()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.village_id is distinct from old.village_id then
+    if tg_table_name = 'boats' then
+      update public.mesh_frames set village_id = new.village_id where boat_id = new.id;
+    else
+      update public.mesh_frames set village_id = new.village_id where boat_id is null and gateway_id = new.id;
+    end if;
+  end if;
+  return null;
+end $$;
+
+drop trigger if exists mesh_frames_follow_boat on public.boats;
+create trigger mesh_frames_follow_boat
+  after update of village_id on public.boats
+  for each row execute function public.mesh_frames_follow_village();
+drop trigger if exists mesh_frames_follow_gateway on public.mesh_gateways;
+create trigger mesh_frames_follow_gateway
+  after update of village_id on public.mesh_gateways
+  for each row execute function public.mesh_frames_follow_village();
 
 -- May the caller see this Pi and what only it heard?
 create or replace function public.console_can_gateway(p_gateway text)
@@ -184,7 +211,8 @@ end $$;
 drop policy if exists "Frames readable by console admins" on public.mesh_frames;
 create policy "Frames readable by console admins"
   on public.mesh_frames for select
-  using (case when boat_id is null then public.console_can_gateway(gateway_id) else public.console_can_boat(boat_id) end);
+  using ((select public.console_role()) = 'super_admin'
+         or ((select public.console_role()) = 'land_admin' and village_id = (select public.console_village())));
 
 drop policy if exists "Gateways readable by land admins" on public.mesh_gateways;
 create policy "Gateways readable by land admins"
@@ -196,8 +224,10 @@ create or replace function public.admin_unknown_sources(p_hours integer default 
 returns table (src integer, frames bigint, first_at timestamptz, last_at timestamptz,
                last_gateway text, last_snr real, last_rssi real, last_flags smallint, last_result text)
 language plpgsql stable security definer set search_path = public as $$
+declare
+  v_all   boolean := public.console_require() = 'super_admin';
+  v_mine  uuid := public.console_village();
 begin
-  perform public.console_require();
   return query
   select f.src, count(*), min(f.received_at), max(f.received_at),
          (array_agg(f.gateway_id order by f.received_at desc))[1],
@@ -209,7 +239,7 @@ begin
    where f.boat_id is null and f.src is not null and f.src between 1 and 65519
      and f.received_at > now() - make_interval(hours => greatest(1, least(coalesce(p_hours, 24), 720)))
      and not exists (select 1 from public.boats b where b.mesh_src_id = f.src)
-     and public.console_can_gateway(f.gateway_id)
+     and (v_all or f.village_id = v_mine)
      and (p_village is null or f.village_id = p_village)
    group by f.src
    order by max(f.received_at) desc;
@@ -329,15 +359,6 @@ begin
     return 'no_position';
   end if;
 
-  -- The same location can reach land twice: heard directly and carried, or by two Pis, whose posts can run at the same
-  -- moment. One at a time for each boat, or neither would see the other's row.
-  perform pg_advisory_xact_lock(hashtextextended('mesh_location:' || v_boat::text, 0));
-  if exists (select 1 from public.boat_logs
-              where boat_id = v_boat and source = 'mesh' and mesh_seq = p_seq
-                and recorded_at > now() - interval '1 hour') then
-    return 'duplicate';
-  end if;
-
   -- Trust the boat's clock only if it is close to ours.
   v_when := case
               when p_ts_device is not null
@@ -345,6 +366,15 @@ begin
               then p_ts_device
               else now()
             end;
+
+  -- The same location can reach land twice: heard directly and carried, or by two Pis, whose posts can run at the same
+  -- moment. One at a time for each boat, or neither would see the other's row.
+  perform pg_advisory_xact_lock(hashtextextended('mesh_location:' || v_boat::text, 0));
+  if exists (select 1 from public.boat_logs
+              where boat_id = v_boat and source = 'mesh' and mesh_seq = p_seq
+                and recorded_at > v_when - interval '1 hour') then
+    return 'duplicate';
+  end if;
 
   insert into public.boat_logs (boat_id, lat, lon, battery_level, speed, heading,
                                 recorded_at, source, mesh_seq, mesh_hops,
@@ -405,7 +435,29 @@ begin
 end $$;
 
 -------------------------------------------------------------------------------
--- 4. Grants
+-- 4. Who may be super admin
+-------------------------------------------------------------------------------
+
+-- "Users can update own profile" (v1) lets everyone change every column of their own row, the role included. The app needs
+-- that for a boat owner's or a village's role, but super admin was never one to pick for oneself.
+create or replace function public.guard_super_admin()
+returns trigger language plpgsql security definer set search_path = public as $$
+begin
+  if new.role = 'super_admin' and auth.uid() is not null
+     and (tg_op = 'INSERT' or old.role is distinct from new.role)
+     and not exists (select 1 from public.profiles where id = auth.uid() and role = 'super_admin') then
+    raise exception 'super_admin_only' using errcode = '42501';
+  end if;
+  return new;
+end $$;
+
+drop trigger if exists guard_super_admin on public.profiles;
+create trigger guard_super_admin
+  before insert or update on public.profiles
+  for each row execute function public.guard_super_admin();
+
+-------------------------------------------------------------------------------
+-- 5. Grants
 -------------------------------------------------------------------------------
 
 do $$
@@ -413,6 +465,8 @@ declare f text;
 begin
   execute 'revoke all on function public.mesh_gateway_auth(text,boolean,text) from public, anon, authenticated';
   execute 'grant execute on function public.mesh_gateway_auth(text,boolean,text) to service_role';
+  execute 'revoke all on function public.mesh_frames_follow_village() from public, anon, authenticated';
+  execute 'revoke all on function public.guard_super_admin() from public, anon, authenticated';
   foreach f in array array[
     'console_can_gateway(text)', 'admin_unknown_sources(integer,uuid)', 'admin_add_gateway(text,jsonb)',
     'admin_gateway_keys()', 'admin_add_gateway_key(text,text,text)', 'admin_cancel_gateway_keys(text)'
@@ -423,3 +477,9 @@ begin
 end $$;
 
 commit;
+
+-- Packets kept from before, outside the transaction above: Pis go on posting meanwhile.
+update public.mesh_frames f
+   set village_id = coalesce((select b.village_id from public.boats b where b.id = f.boat_id),
+                             case when f.boat_id is null then (select g.village_id from public.mesh_gateways g where g.id = f.gateway_id) end)
+ where f.village_id is null;

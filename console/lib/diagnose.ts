@@ -18,7 +18,8 @@ function median(xs: number[]): number | null {
 }
 
 export function diagnose(b: FleetBoat, framesNewestFirst: MeshFrame[], gateways: Gateway[], s: Settings,
-                         now: number, nameOf: (src: number) => string = (x) => meshId(x)): Finding[] {
+                         now: number, nameOf: (src: number) => string = (x) => meshId(x),
+                         ownGatewaysOnly = false): Finding[] {
   const out: Finding[] = [];
   const add = (id: string, level: Level, title: string, detail: string) => out.push({ id, level, title, detail });
   const day = framesNewestFirst.filter((f) => (minutesSince(f.received_at, now) ?? 1e9) <= 24 * 60);
@@ -40,8 +41,13 @@ export function diagnose(b: FleetBoat, framesNewestFirst: MeshFrame[], gateways:
     add('provision', 'ok', 'Provisioned.', `Mesh id ${meshId(b.mesh_src_id)} and a secret are set${when}.`);
   }
 
-  // 4. gateways
-  if (!gateways.length) {
+  // 4. gateways. A village admin sees only the own village's, while any village's may be hearing the boat.
+  const heardM = minutesSince(b.last_frame_at, now);
+  if (ownGatewaysOnly && !upGws.length && heardM != null && heardM <= s.console_offline_minutes) {
+    add('gateways', 'info', gateways.length ? 'Your village\'s gateway is down.' : 'Your village has no gateway of its own.', 'Another village\'s gateway hears this boat.');
+  } else if (ownGatewaysOnly && !gateways.length) {
+    add('gateways', 'check', 'Your village has no gateway of its own.', 'If it should have one, ask a super admin to set its village on Gateways.');
+  } else if (!gateways.length) {
     add('gateways', 'fix', 'No gateway has ever reported.', 'Install the Pi listener; it shows on Gateways within a minute.');
   } else if (!upGws.length) {
     add('gateways', 'fix', 'Every gateway is down.', 'The problem is the Pi or its internet, not the boat. Check Gateways.');

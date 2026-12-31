@@ -25,7 +25,7 @@ const badPlace = (lat: number | null, lon: number | null) =>
 
 /** Adds a Pi (g null) or changes one. */
 function GatewayForm({ g, all, onDone, onCancel }: { g: Gateway | null; all: Gateway[]; onDone: (id: string) => void; onCancel: () => void }) {
-  const { source, village } = useData();
+  const { source, village, now } = useData();
   const villages = useVillages();
   const [f, setF] = useState({ name: g?.name ?? '', id: '', lat: g?.lat?.toString() ?? '', lon: g?.lon?.toString() ?? '',
     village_id: g?.village_id ?? (village && village !== NO_VILLAGE ? village : ''), notes: g?.notes ?? '', src: g?.src_assigned && g.mesh_src != null ? String(g.mesh_src) : '' });
@@ -33,7 +33,7 @@ function GatewayForm({ g, all, onDone, onCancel }: { g: Gateway | null; all: Gat
   const [busy, setBusy] = useState(false);
   const lat = num(f.lat), lon = num(f.lon);
   const id = g?.id ?? (f.id.trim() || idFor(f.name, all.map((x) => x.id)));
-  const free = freeNumbers(all, { id: g?.id, lat, lon });
+  const free = freeNumbers(all, { id: g?.id, lat, lon }, now);
   const mine = [g?.mesh_src, g?.src_reported].filter((n): n is number => n != null && !free.includes(n));
   const numbers = [...free, ...(g?.src_assigned ? mine.slice(0, 1) : [])];
   // A new Pi gets the best number unless another is picked.
@@ -81,15 +81,17 @@ function GatewayForm({ g, all, onDone, onCancel }: { g: Gateway | null; all: Gat
 }
 
 /** Which gateways still sign in with the one key they all share, and the switch that ends it. Super admins only. */
-function SharedKey({ all }: { all: Gateway[] }) {
+function SharedKey({ all, ready }: { all: Gateway[]; ready: boolean }) {
   const { settings, source, now } = useData();
   const [err, setErr] = useState<string | null>(null);
   const on = settings.mesh_shared_key;
-  const still = all.filter((g) => g.last_auth === 'shared' && !g.own_key_only);
+  // Also one that is offline, and one that has not reported since keys came: all they have is the shared key.
+  const still = all.filter((g) => g.last_seen != null && g.last_auth !== 'own' && !g.own_key_only);
   const name = (g: Gateway) => g.name ?? g.id;
   const set = async (v: boolean) => {
-    const live = still.filter((g) => gatewayUp(g, settings, now));
-    if (!v && live.length && !window.confirm(`${live.map(name).join(', ')} still use${live.length === 1 ? 's' : ''} the shared key and will be cut off now: no positions and no SOS answers through ${live.length === 1 ? 'it' : 'them'}. Turn it off anyway?`)) return;
+    const one = still.length === 1;
+    const down = still.filter((g) => !gatewayUp(g, settings, now));
+    if (!v && still.length && !window.confirm(`${still.map(name).join(', ')} ${one ? 'has' : 'have'} no key of ${one ? 'its' : 'their'} own and will be cut off: no positions and no SOS answers through ${one ? 'it' : 'them'}${down.length ? ` (${down.map(name).join(', ')} not heard just now, and turned away when back)` : ''}. Turn it off anyway?`)) return;
     setErr(null);
     try { await source.saveSettings({ mesh_shared_key: v }); } catch (x) { setErr(friendlyError(x)); }
   };
@@ -97,16 +99,16 @@ function SharedKey({ all }: { all: Gateway[] }) {
     <section className="card pad stack" aria-labelledby="shared-h">
       <div className="row between"><h2 id="shared-h">The shared key</h2><Chip tone={on ? (still.length ? 'warn' : 'mute') : 'ok'}>{on ? 'Accepted' : 'Turned off'}</Chip></div>
       <p className="muted">{on
-        ? still.length ? `${still.map(name).join(', ')} still sign${still.length === 1 ? 's' : ''} in with the one key every gateway had before. Give each its own key, then turn the shared one off: until then anyone who has it can report as a new gateway.`
+        ? still.length ? `${still.map(name).join(', ')} still use${still.length === 1 ? 's' : ''} the one key every gateway had before. Give each its own key, then turn the shared one off: until then anyone who has it can report as a new gateway.`
           : 'Every gateway that reports has a key of its own. Turn the shared one off, or anyone who has it can report as a new gateway.'
         : 'Only gateways with a key of their own can report.'}</p>
       {err ? <p className="banner error" role="alert">{err}</p> : null}
-      <div className="row"><button className="btn" type="button" onClick={() => set(!on)}>{on ? 'Turn the shared key off' : 'Accept the shared key again'}</button></div>
+      <div className="row"><button className="btn" type="button" disabled={on && !ready} onClick={() => set(!on)}>{on ? 'Turn the shared key off' : 'Accept the shared key again'}</button></div>
     </section>
   );
 }
 
-function GatewayCard({ g, all, keys, startWithKey }: { g: Gateway; all: Gateway[]; keys: GatewayKey[]; startWithKey: boolean }) {
+function GatewayCard({ g, all, keys, startWithKey, ready }: { g: Gateway; all: Gateway[]; keys: GatewayKey[]; startWithKey: boolean; ready: boolean }) {
   const { settings, now, me } = useData();
   const villages = useVillages();
   const [edit, setEdit] = useState(false);
@@ -124,11 +126,11 @@ function GatewayCard({ g, all, keys, startWithKey }: { g: Gateway; all: Gateway[
           {me?.role === 'super_admin' ? <button className="btn" type="button" onClick={() => setEdit((x) => !x)}>{edit ? 'Close' : 'Edit'}</button> : null}
         </div>
       </div>
-      {!up && g.last_seen ? <p className="notice">Not heard for {ago(g.last_seen, now).replace(' ago', '')}. The Pi, its packet forwarder or its internet is down. Boats near only this gateway can&apos;t reach land; {g.spool_pending ? `${g.spool_pending} frames are waiting on the Pi and upload when it is back.` : 'nothing is waiting on the Pi.'}</p> : null}
+      {!up && g.last_seen && !notes.some((n) => n.id === 'refused') ? <p className="notice">Not heard for {ago(g.last_seen, now).replace(' ago', '')}. The Pi, its packet forwarder or its internet is down, or its key is wrong (the Pi&apos;s log says so). Boats near only this gateway can&apos;t reach land; {g.spool_pending ? `${g.spool_pending} frames are waiting on the Pi and upload when it is back.` : 'nothing was waiting on the Pi when it was last heard.'}</p> : null}
       {notes.map((n) => <p key={n.id} className={n.tone === 'bad' ? 'banner error' : 'notice'} role={n.tone === 'bad' ? 'alert' : undefined}>{n.text}</p>)}
       {g.last_error ? <p className="banner error" role="status">Last upload error: {g.last_error}</p> : null}
       {edit ? <GatewayForm g={g} all={all} onDone={() => setEdit(false)} onCancel={() => setEdit(false)} /> : null}
-      {me?.role === 'super_admin' ? <GatewayKeyPanel g={g} keys={keys} open={startWithKey} /> : null}
+      {me?.role === 'super_admin' ? <GatewayKeyPanel g={g} keys={keys} open={startWithKey} ready={ready} /> : null}
       <dl className="facts">
         <div><dt>Last heard</dt><dd>{ago(g.last_seen, now)}</dd></div>
         <div><dt>Listener</dt><dd>{g.listener_version ?? s.version ?? '—'} · up {uptime(s.uptime_s)}</dd></div>
@@ -167,6 +169,8 @@ export default function Gateways() {
   const [adding, setAdding] = useState(false);
   const [added, setAdded] = useState<string | null>(null);
   const all = useMemo(() => data ?? [], [data]);
+  // Has the mesh-ingest that knows keys heard anyone yet? With no gateway running there is none to cut off.
+  const ready = all.some((g) => g.last_auth) || !all.some((g) => g.last_seen);
   const shown = all.filter((g) => inVillage(village, g.village_id) || g.id === added);
   if (loading && !data) return <Loading what="gateways" />;
   return (
@@ -183,9 +187,9 @@ export default function Gateways() {
         </section>
       ) : null}
       {[...shown].sort((a, z) => Number(z.id === added) - Number(a.id === added)).map((g) => (
-        <GatewayCard key={g.id} g={g} all={all} keys={(keys.data ?? []).filter((k) => k.gateway_id === g.id)} startWithKey={g.id === added} />))}
+        <GatewayCard key={g.id} g={g} all={all} keys={(keys.data ?? []).filter((k) => k.gateway_id === g.id)} startWithKey={g.id === added} ready={ready} />))}
       {!shown.length ? <div className="card empty">{all.length ? `No gateway in this village yet.` : isSuper ? 'No gateway has reported yet.' : 'Your village has no gateway yet, or a super admin has not set its village.'}</div> : null}
-      {isSuper ? <SharedKey all={all} /> : null}
+      {isSuper ? <SharedKey all={all} ready={ready} /> : null}
     </>
   );
 }

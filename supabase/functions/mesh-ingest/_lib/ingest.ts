@@ -73,13 +73,14 @@ export function cleanStats(stats: unknown): Record<string, unknown> | null {
 /**
  * Land's answer to one call. Several Pis can hear the same call and all of them send the answer, so it must be the
  * same bytes whichever Pi asked: then boats know it for one answer, and where two arrive together neither is lost.
- * So it comes from land's first address, and its number and time come from the call and the half minute it is now.
+ * So it comes from land's first address, and its number and time come from the call and how many half minutes ago the
+ * boat made it. (The next half minute's is a new one: boats repeat each answer only once.)
  */
 export async function answerTo(key: Uint8Array, f: Frame, status: number, nowS: number): Promise<Uint8Array> {
-  const half = Math.floor(nowS / 30);
+  const half = f.ts ? Math.max(0, Math.floor((nowS - f.ts) / 30)) : Math.floor(nowS / 30);
   const seed = new TextEncoder().encode(`${f.src}:${f.seq}:${f.ts}:${status}:${half}`);
   const h = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
-  return encodeAck(key, GATEWAY_MIN, h[0] | h[1] << 8, half * 30, f.src, f.seq, status);
+  return encodeAck(key, GATEWAY_MIN, h[0] | h[1] << 8, f.ts + half * 30, f.src, f.seq, status);
 }
 
 /** Could this be a key at all? Says no to noise before anything is read or looked up. */

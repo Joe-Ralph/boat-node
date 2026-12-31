@@ -82,31 +82,35 @@ export function useData(): Ctx {
   return c;
 }
 
-/** Live data for one query. */
+/** Live data for one query. While another question is being answered there is no data, never the last question's. */
 export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | null; reload: () => void; loading: boolean } {
   const { source, bus } = useData();
-  const [data, setData] = useState<T | undefined>(() => source.snapshot?.(q.key) as T | undefined);
-  const [error, setError] = useState<string | null>(null);
-  const [loading, setLoading] = useState(data === undefined);
+  const [got, setGot] = useState<{ key: string; data?: T; error: string | null }>(() => ({ key: q.key, data: source.snapshot?.(q.key) as T | undefined, error: null }));
   const qRef = useRef(q);
   qRef.current = q;
-  const gen = useRef(0);
-  const shownKey = useRef(q.key);                    // which question the data on screen answers
+  // One load at a time for each question: changes that come meanwhile ask for one more after it. Dropping the load
+  // under way instead would show nothing at all once packets come faster than answers.
+  const running = useRef<{ key: string; again: boolean } | null>(null);
+  const live = useRef(true);
 
   const reload = useCallback(() => {
-    const my = ++gen.current, key = qRef.current.key;
-    qRef.current.load(source).then((d) => {
-      if (my !== gen.current) return;
-      shownKey.current = key; setData(d); setError(null); setLoading(false);
-    }).catch((e) => {
-      if (my !== gen.current) return;
-      if (shownKey.current !== key) setData(undefined);        // never another village's rows under this one's name
-      setError(friendlyError(e)); setLoading(false);
-    });
+    const { key, load } = qRef.current;
+    if (running.current?.key === key) { running.current.again = true; return; }
+    const mine = (running.current = { key, again: false });
+    const done = (next: (old: { key: string; data?: T; error: string | null }) => { key: string; data?: T; error: string | null }) => {
+      if (running.current !== mine) return;               // another question since
+      running.current = null;
+      if (!live.current) return;
+      setGot(next);
+      if (mine.again) reload();
+    };
+    load(source).then((data) => done(() => ({ key, data, error: null })))
+      .catch((e) => done((old) => ({ key, data: old.key === key ? old.data : undefined, error: friendlyError(e) })));
   }, [source]);
 
   const topics = q.topics.join(',');
   useEffect(() => {
+    live.current = true;
     reload();
     let pending: ReturnType<typeof setTimeout> | null = null;
     const off = bus.on((t) => {
@@ -114,11 +118,11 @@ export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | 
       pending ??= setTimeout(() => { pending = null; reload(); }, 400);     // batch bursts of changes
     });
     const poll = q.pollMs ? setInterval(reload, q.pollMs) : null;
-    return () => { off(); if (poll) clearInterval(poll); if (pending) clearTimeout(pending); };
-     
+    return () => { live.current = false; off(); if (poll) clearInterval(poll); if (pending) clearTimeout(pending); };
   }, [q.key, topics, q.pollMs, reload, bus]);
 
-  return { data, error, reload, loading };
+  const mine = got.key === q.key;
+  return { data: mine ? got.data : undefined, error: mine ? got.error : null, reload, loading: !mine || (got.data === undefined && got.error === null) };
 }
 
 export const useFleet = () => useLive(Q.fleet);

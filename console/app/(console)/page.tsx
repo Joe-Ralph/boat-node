@@ -15,11 +15,12 @@ import { FrameTable } from '@/components/FrameTable.tsx';
 import type { MeshFrame } from '@/lib/types.ts';
 
 export default function Overview() {
-  const { settings, now, village } = useData();
+  const { settings, now, village, me } = useData();
   const villages = useVillages();
   const v = useFleetView();
   const gws = useGateways();
-  const frames = useLive(Q.frames({ limit: 400, ...(village ? { village } : {}) }));
+  const only = village ?? (me?.role === 'land_admin' ? me.village_id : null);
+  const frames = useLive(Q.frames({ limit: 400, ...(only ? { village: only } : {}) }));
   const unknown = useLive(Q.unknown(24, village));
 
   const view = useMemo(() => {
@@ -44,7 +45,7 @@ export default function Overview() {
     }
     for (const { b, st } of states) {
       if (st === 'sos') continue;
-      const h = headline(diagnose(b, byBoat.get(b.id) ?? [], everyGateway, settings, now, v.nameOf));
+      const h = headline(diagnose(b, byBoat.get(b.id) ?? [], everyGateway, settings, now, v.nameOf, me?.role === 'land_admin'));
       if (!h) continue;
       attention.push({ key: b.id, href: `/boats/${b.id}`, tone: h.level === 'fix' ? 'warn' : 'mute', label: h.level === 'fix' ? 'Needs a fix' : 'Check',
         title: b.name, detail: `${h.title} ${h.detail}`.slice(0, 180) });
@@ -64,7 +65,7 @@ export default function Overview() {
       latest: all.slice(0, 8),
       map: { boats: mapBoats(v.withSos, settings, now, v.sosBoats), gateways: mapGateways(gateways, settings, now) },
     };
-  }, [frames.data, gws.data, unknown.data, v, villages, village, settings, now]);
+  }, [frames.data, gws.data, unknown.data, v, villages, village, me, settings, now]);
 
   if (v.loading && !v.boats.length) return <Loading what="the fleet" />;
   const activeSos = v.sos.filter((e) => e.status === 'active').length;

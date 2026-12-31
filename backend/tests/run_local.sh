@@ -35,7 +35,8 @@ schema() { "$BIN/pg_dump" -h "$DIR" -p "$PORT" -U postgres -s "$1" | grep -v '^\
 fresh_db sb
 echo "migrations v1..v12 applied"
 sql sb v12_console.sql
-apply sb "$MIG/supabase_schema-v13.sql"          # onto a database in use
+apply sb "$MIG/supabase_schema-v13.sql"          # onto a database in use: kept packets get their village, Pis keep their number
+[[ "$("${PSQL[@]}" -At -d sb -c "select count(*) filter (where village_id is not null) > 0 and (select bool_and(src_reported is not distinct from mesh_src) from public.mesh_gateways) from public.mesh_frames")" == t ]] || { echo "FAIL: fill-in"; exit 1; }
 fresh_db sb13; schema sb13 >"$DIR/v12.sql"
 apply sb13 "$MIG/supabase_schema-v13.sql"
 sql sb13 v13_gateways.sql

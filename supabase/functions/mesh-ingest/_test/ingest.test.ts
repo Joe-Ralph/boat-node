@@ -191,8 +191,10 @@ test("every Pi that heard a call gets the same answer, byte for byte", async () 
     db.ingestSos = async () => ({ status: "duplicate", ack_status: status });
     return (await handleBatch(db, { ...batch(frame), gateway_id: id, gateway_src: src }, at)).tx[0];
   };
+  const SENT = decode(F.sos).ts;
   const a = await from("harbour-1", 0xfff0, "sos", NOW);
   assert.equal(await from("kovalam-1", 0xfff1, "sos_hop1", NOW + 3), a);        // came another way, a little later
+  assert.equal(await from("kovalam-1", 0xfff1, "sos", SENT), await from("harbour-1", 0xfff0, "sos", SENT + 29));   // wherever the clock's half minute ends
   assert.notEqual(await from("harbour-1", 0xfff0, "sos", NOW + 30), a);         // the boat still calls: an answer it hasn't had
   assert.notEqual(await from("harbour-1", 0xfff0, "sos", NOW, 1), a);           // help is on its way: a new answer
   assert.equal(await verifySignature(KEY, hex.toBytes(a)), true);

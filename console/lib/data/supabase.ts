@@ -16,6 +16,9 @@ export function supabaseSource(): Source {
     process.env.NEXT_PUBLIC_SUPABASE_URL!,
     process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
   ));
+  // What this browser changed itself, where the database sends no word of it (settings, keys).
+  const here = new Set<(t: Topic) => void>();
+  const changed = (t: Topic) => { for (const cb of here) cb(t); };
   const rpc = async <T>(fn: string, args: Record<string, unknown> = {}): Promise<T> => {
     const { data, error } = await sb().rpc(fn, args);
     if (error) throw new Error(error.message);
@@ -83,18 +86,20 @@ export function supabaseSource(): Source {
     },
     async saveSettings(p) {
       await rpc('admin_save_settings', { p: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) });
+      changed('settings');
     },
     saveBoat: (id, f) => rpc('admin_save_boat', { p_id: id, p: f }),
     nextMeshSrc: () => rpc('admin_next_mesh_src'),
     provisionBoat: (id, src, secretHex) => rpc('admin_provision_boat', { p_boat_id: id, p_src: src, p_secret_hex: secretHex }),
     async unpairBoat(id) { await rpc('admin_unpair_boat', { p_boat_id: id }); },
-    async saveGateway(id, f) { await rpc('admin_save_gateway', { p_id: id, p: f }); },
-    async addGateway(id, f) { await rpc('admin_add_gateway', { p_id: id, p: f }); },
+    async saveGateway(id, f) { await rpc('admin_save_gateway', { p_id: id, p: f }); changed('gateways'); },
+    async addGateway(id, f) { await rpc('admin_add_gateway', { p_id: id, p: f }); changed('gateways'); },
     gatewayKeys: () => rpc('admin_gateway_keys'),
-    async addGatewayKey(id, keyHash, hint) { await rpc('admin_add_gateway_key', { p_id: id, p_key_hash: keyHash, p_hint: hint }); },
-    async cancelGatewayKeys(id) { await rpc('admin_cancel_gateway_keys', { p_id: id }); },
+    async addGatewayKey(id, keyHash, hint) { await rpc('admin_add_gateway_key', { p_id: id, p_key_hash: keyHash, p_hint: hint }); changed('gateways'); },
+    async cancelGatewayKeys(id) { await rpc('admin_cancel_gateway_keys', { p_id: id }); changed('gateways'); },
     boatLogs: (ids, from, to) => rpc('admin_boat_logs', { p_boat_ids: ids, p_from: from.toISOString(), p_to: to.toISOString() }),
     subscribe(cb) {
+      here.add(cb);
       const on = (t: Topic) => () => cb(t);
       const ch = sb().channel('console')
         .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mesh_frames' }, on('frames'))
@@ -102,7 +107,7 @@ export function supabaseSource(): Source {
         .on('postgres_changes', { event: '*', schema: 'public', table: 'sos_signals' }, on('sos'))
         .on('postgres_changes', { event: '*', schema: 'public', table: 'boat_live_locations' }, on('fleet'))
         .subscribe();
-      return () => { void sb().removeChannel(ch); };
+      return () => { here.delete(cb); void sb().removeChannel(ch); };
     },
     async signOut() { await sb().auth.signOut(); },
   };

@@ -180,14 +180,25 @@ test('gateway numbers: turns as on the radio, and the best one for a new Pi', ()
   assert.equal(sendsAt(0xfff0), 'the first second');
   assert.equal(sendsAt(0xfff1), 'second 29');
   assert.ok(Math.abs(distanceKm(coast(0), coast(1))! - 8) < 0.05);
-  assert.equal(freeNumbers([], { lat: null, lon: null })[0], 0xfff0);
-  assert.equal(freeNumbers([coast(0), coast(1)], { lat: 8.1, lon: 77.5 })[0], 0xfff2);          // an unused turn first
+  assert.equal(freeNumbers([], { lat: null, lon: null }, NOW)[0], 0xfff0);
+  assert.equal(freeNumbers([coast(0), coast(1)], { lat: 8.1, lon: 77.5 }, NOW)[0], 0xfff2);          // an unused turn first
   const four = [0, 1, 2, 3].map((n) => coast(n));
-  assert.equal(freeNumbers(four, { lat: 8 + 4 * 0.072, lon: 77.5 })[0], 0xfff4);               // beside harbour 3: turn of harbour 0, the farthest
-  assert.equal(freeNumbers(four, { lat: 8 - 0.072, lon: 77.5 })[0], 0xfff7);                   // at the other end: harbour 3's
-  assert.equal(freeNumbers([coast(0, { lat: null }), ...four.slice(1)], { lat: 8.5, lon: 77.5 })[0], 0xfff5);  // no position counts as near
-  assert.ok(freeNumbers(four, { ...four[2] }).includes(0xfff2));                               // its own number is free for itself
-  assert.equal(freeNumbers(Array.from({ length: 15 }, (_, n) => coast(n)), { lat: 8, lon: 77 }).length, 0);
+  assert.equal(freeNumbers(four, { lat: 8 + 4 * 0.072, lon: 77.5 }, NOW)[0], 0xfff4);               // beside harbour 3: turn of harbour 0, the farthest
+  assert.equal(freeNumbers(four, { lat: 8 - 0.072, lon: 77.5 }, NOW)[0], 0xfff7);                   // at the other end: harbour 3's
+  assert.equal(freeNumbers([coast(0, { lat: null }), ...four.slice(1)], { lat: 8.5, lon: 77.5 }, NOW)[0], 0xfff5);  // no position counts as near
+  assert.ok(freeNumbers(four, { ...four[2] }, NOW).includes(0xfff2));                               // its own number is free for itself
+  assert.ok(freeNumbers(four.map((g) => ({ ...g, last_seen: at(8 * 24 * 60) })), { lat: 8, lon: 77.5 }, NOW).includes(0xfff1));                          // gone a week
+  assert.ok(!freeNumbers(four.map((g) => ({ ...g, src_assigned: true, last_seen: null })), { lat: 8, lon: 77.5 }, NOW).includes(0xfff1));                // chosen for a Pi not yet running
+  assert.equal(freeNumbers(Array.from({ length: 15 }, (_, n) => coast(n)), { lat: 8, lon: 77 }, NOW).length, 0);
+});
+
+test('a village admin is not told that no gateway hears a boat that another village\'s hears', () => {
+  const f = (b: FleetBoat, g: Gateway[], own: boolean) => ids(diagnose(b, [frame({})], g, S, NOW, String, own)).filter((x) => x.startsWith('gateways'));
+  assert.deepEqual(f(boat(), [], true), ['gateways:info']);
+  assert.deepEqual(f(boat(), [gw({ last_seen: at(200) })], true), ['gateways:info']);
+  assert.deepEqual(f(boat({ last_frame_at: at(300) }), [], true), ['gateways:check']);
+  assert.deepEqual(f(boat({ last_frame_at: at(300) }), [gw({ last_seen: at(200) })], true), ['gateways:fix']);
+  assert.deepEqual(f(boat(), [], false), ['gateways:fix']);
 });
 
 test('gateway notes: same number, same moment, wrong number, turned away', () => {
@@ -203,6 +214,9 @@ test('gateway notes: same number, same moment, wrong number, turned away', () =>
   const away = coast(0, { last_seen: at(30), refused_at: at(1), refused_why: 'key_cancelled' });
   assert.deepEqual(n(away, []), ['refused']);
   assert.match(gatewayNotes(away, [], S, NOW)[0].text, /cancelled or replaced/);
+  // cancelled a minute ago: still counts as up, and it is the Pi itself that is turned away
+  assert.deepEqual(n(coast(0, { last_seen: at(1.5), last_auth: 'own', refused_at: at(0.5), refused_why: 'key_cancelled' }), []), ['refused']);
+  assert.deepEqual(n(coast(0, { last_seen: at(3000), src_reported: 0xfff1 }), [b]), []);        // gone, and its number in use elsewhere
   assert.deepEqual(n(coast(0, { last_auth: 'own', refused_at: at(1), refused_why: 'has_own_key' }), []), ['impostor']);
   assert.deepEqual(n(gw({ src_reported: undefined, village_id: 'v1' }), [gw({ id: 'x', mesh_src: 0xfff1 })]), []);   // rows from before v13
 });

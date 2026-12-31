@@ -8,7 +8,7 @@ import { ago } from '@/lib/status.ts';
 import { Chip } from '@/components/ui.tsx';
 import type { Gateway, GatewayKey } from '@/lib/types.ts';
 
-export default function GatewayKeyPanel({ g, keys, open }: { g: Gateway; keys: GatewayKey[]; open: boolean }) {
+export default function GatewayKeyPanel({ g, keys, open, ready }: { g: Gateway; keys: GatewayKey[]; open: boolean; ready: boolean }) {
   const { source, now } = useData();
   const [made, setMade] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
@@ -44,10 +44,11 @@ export default function GatewayKeyPanel({ g, keys, open }: { g: Gateway; keys: G
           <span className="muted small">{used ? `ends in ${used.hint}, last used ${ago(used.last_used_at, now)}` : ''}{used && waiting ? '; ' : ''}{waiting ? `the one ending in ${waiting.hint} takes over once the Pi uses it` : ''}</span>
         </div>
         <div className="row" style={{ gap: 8 }}>
-          <button className={`btn${open && !live.length && !made ? ' primary' : ''}`} type="button" disabled={busy} onClick={make}>{live.length || g.own_key_only ? 'Make a new key' : 'Make its key'}</button>
+          <button className={`btn${open && !live.length && !made ? ' primary' : ''}`} type="button" disabled={busy || !ready} onClick={make}>{live.length || g.own_key_only ? 'Make a new key' : 'Make its key'}</button>
           {live.length || (g.last_auth === 'shared' && !g.own_key_only) ? <button className="btn quiet-danger" type="button" disabled={busy} onClick={cancel}>Cancel its key</button> : null}
         </div>
       </div>
+      {!ready ? <p className="muted small">Keys work once the new mesh-ingest is deployed: no gateway has reported through it yet. With the old one a gateway that gets its own key would be cut off.</p> : null}
       {err ? <p className="banner error" role="alert">{err}</p> : null}
       {made ? (
         <div className="notice stack" role="status">

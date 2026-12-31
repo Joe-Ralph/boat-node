@@ -23,7 +23,7 @@ const LEVEL: Record<Level, { text: string; tone: 'ok' | 'warn' | 'bad' | 'mute' 
 
 export default function BoatPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = use(params);
-  const { settings, now, source } = useData();
+  const { settings, now, source, me } = useData();
   const v = useFleetView();
   const gws = useGateways();
   const frames = useLive(Q.frames({ boatId: id, limit: 300 }));
@@ -32,7 +32,7 @@ export default function BoatPage({ params }: { params: Promise<{ id: string }> }
   const [err, setErr] = useState<string | null>(null);
   const b = v.all.find((x) => x.id === id);
 
-  const findings = useMemo(() => (b ? diagnose(b, frames.data ?? [], gws.data ?? [], settings, now, v.nameOf) : []), [b, frames.data, gws.data, settings, now, v.nameOf]);
+  const findings = useMemo(() => (b ? diagnose(b, frames.data ?? [], gws.data ?? [], settings, now, v.nameOf, me?.role === 'land_admin') : []), [b, frames.data, gws.data, settings, now, v.nameOf, me]);
 
   if (!b) return v.loading ? <Loading what="the boat" /> : <div className="card empty">That boat isn&apos;t here, or belongs to another village. <Link href="/boats">Back to boats</Link></div>;
   const st = boatState(b, settings, now, v.sosBoats);

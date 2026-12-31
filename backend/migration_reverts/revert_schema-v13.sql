@@ -2,6 +2,11 @@
 -- set and the Pis have it.
 begin;
 
+drop trigger if exists guard_super_admin on public.profiles;
+drop function if exists public.guard_super_admin();
+drop trigger if exists mesh_frames_follow_boat on public.boats;
+drop trigger if exists mesh_frames_follow_gateway on public.mesh_gateways;
+drop function if exists public.mesh_frames_follow_village();
 drop policy if exists "Frames readable by console admins" on public.mesh_frames;
 drop policy if exists "Gateways readable by land admins" on public.mesh_gateways;
 drop function if exists public.admin_cancel_gateway_keys(text);

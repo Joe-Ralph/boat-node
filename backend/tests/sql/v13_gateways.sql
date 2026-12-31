@@ -176,6 +176,30 @@ select pg_temp.eq((select count(*) from public.mesh_gateways), 4::bigint, 'super
 select pg_temp.eq((select count(*) from public.admin_unknown_sources(24)), 3::bigint, 'and every board');
 select pg_temp.eq((select string_agg(src::text, ',') from public.admin_unknown_sources(24, :v2)), '201', 'or those of one village');
 
+-- A Pi or a boat that moves to another village takes its packets along
+select public.admin_save_gateway('no-village', jsonb_build_object('name', 'Placed now', 'village_id', :v2));
+select pg_temp.eq((select string_agg(src::text, ',' order by src) from public.admin_unknown_sources(24, :v2)), '201,202', 'a board heard before the Pi had a village');
+select public.admin_save_boat('c0000000-0000-0000-0000-000000000001', jsonb_build_object('name', 'Arul Matha', 'village_id', :v2));
+select pg_temp.eq((select count(*) from public.mesh_frames where src = 115 and village_id = :v2), 2::bigint, 'a boat''s packets move with it');
+set request.jwt.claim.sub = :adm1;
+select pg_temp.eq((select count(*) from public.mesh_frames where src = 115), 0::bigint, 'and its old village no longer sees them');
+set request.jwt.claim.sub = :super;
+select public.admin_save_boat('c0000000-0000-0000-0000-000000000001', jsonb_build_object('name', 'Arul Matha', 'village_id', :v1));
+
+-- Who may be super admin ----------------------------------------------------------------------------------
+set request.jwt.claim.sub = 'b0000000-0000-0000-0000-00000000000d';
+select pg_temp.fails($q$update public.profiles set role = 'super_admin' where id = auth.uid()$q$, 'super_admin_only', 'nobody makes themselves super admin');
+update public.profiles set role = 'crew', display_name = 'S. A.' where id = auth.uid();
+select pg_temp.eq((select role || ' ' || display_name from public.profiles where id = auth.uid()), 'crew S. A.', 'the app''s own profile changes still work');
+set request.jwt.claim.sub = :super;
+update public.profiles set display_name = 'Joe' where id = auth.uid();
+reset role;
+reset request.jwt.claim.sub;
+update public.profiles set role = 'super_admin' where id = 'b0000000-0000-0000-0000-00000000000e';
+select pg_temp.eq((select role from public.profiles where id = 'b0000000-0000-0000-0000-00000000000e'), 'super_admin', 'the SQL editor can still appoint one');
+set role authenticated;
+set request.jwt.claim.sub = :super;
+
 -- Boats' ids ----------------------------------------------------------------------------------------------
 select pg_temp.eq(public.admin_next_mesh_src(), 1, 'lowest free id');
 reset role;
@@ -194,5 +218,8 @@ reset role;
 -- Same location from two Pis ------------------------------------------------------------------------------
 select pg_temp.eq(public.mesh_record_location(115, 11, 8.06, 77.49, 77, 1.5, 214, now(), 0, null, 'harbour-1', -8.2), 'ok', 'first Pi');
 select pg_temp.eq(public.mesh_record_location(115, 11, 8.06, 77.49, 77, 1.5, 214, now(), 0, null, 'kovalam-1', -9), 'duplicate', 'second Pi');
+
+select pg_temp.eq(public.mesh_record_location(115, 5, 8.06, 77.49, 77, 1.5, 214, now() - interval '3 hours', 0, null, 'harbour-1', -8.2), 'ok', 'a Pi that was offline');
+select pg_temp.eq(public.mesh_record_location(115, 5, 8.06, 77.49, 77, 1.5, 214, now() - interval '3 hours' + interval '4 seconds', 1, 104, 'kovalam-1', -9), 'duplicate', 'and another one, with the same location hours old');
 
 \echo v13 gateway tests passed
