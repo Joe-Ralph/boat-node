@@ -7,6 +7,7 @@
 import { decode, DecodeError, encodeAck, FLAG, hex, T, verifySignature, type Frame } from "./codec.ts";
 
 export const REPLAY_WINDOW_S = 300;
+const GATEWAY_MIN = 0xfff0;       // land's addresses: 0xFFF0 to 0xFFFE
 
 export interface LocationRow {
   src: number; seq: number; lat: number; lon: number; battery: number | null;
@@ -27,7 +28,10 @@ export interface Db {
   logFrames?(rows: FrameLogRow[]): Promise<void>;
   /** v12: last-seen plus the listener's own stats. */
   gatewayHeartbeat?(id: string, src: number, frames: number, stats: Record<string, unknown> | null): Promise<void>;
+  /** v13: who a Pi is, from the SHA-256 of its key. null: the database has no v13 yet. */
+  gatewayAuth?(keyHash: string, shared: boolean, id: string): Promise<GatewayAuth | null>;
 }
+export interface GatewayAuth { ok: boolean; why?: string; auth?: string; id?: string; src?: number | null }
 
 /** One row of the console's frame log (public.mesh_frames). */
 export interface FrameLogRow {
@@ -45,7 +49,11 @@ export interface Batch {
   stats?: Record<string, unknown>;
 }
 export interface FrameResult { i: number; type?: string; src?: number; seq?: number; result: string; carried?: string[] }
-export interface BatchResult { results: FrameResult[]; tx: string[] }
+export interface BatchResult {
+  results: FrameResult[]; tx: string[];
+  /** For a Pi with a key of its own: who it is, and the number it should use on the radio if the console chose one. */
+  gateway?: { id: string; src: number | null };
+}
 
 const TYPE_NAME: Record<number, string> = { 1: "pos", 2: "sos", 3: "ack", 4: "cancel", 5: "relay", 6: "beacon" };
 const battery = (b: number) => (b === 0xff ? null : b);
@@ -62,12 +70,40 @@ export function cleanStats(stats: unknown): Record<string, unknown> | null {
   return JSON.parse(json);
 }
 
+/**
+ * Land's answer to one call. Several Pis can hear the same call and all of them send the answer, so it must be the
+ * same bytes whichever Pi asked: then boats know it for one answer, and where two arrive together neither is lost.
+ * So it comes from land's first address, and its number and time come from the call and the half minute it is now.
+ */
+export async function answerTo(key: Uint8Array, f: Frame, status: number, nowS: number): Promise<Uint8Array> {
+  const half = Math.floor(nowS / 30);
+  const seed = new TextEncoder().encode(`${f.src}:${f.seq}:${f.ts}:${status}:${half}`);
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-256", seed));
+  return encodeAck(key, GATEWAY_MIN, h[0] | h[1] << 8, half * 30, f.src, f.seq, status);
+}
+
+/** Could this be a key at all? Says no to noise before anything is read or looked up. */
+export const looksLikeKey = (token: string | null, shared: string | undefined): token is string =>
+  !!token && (/^bng_[0-9a-f]{48}$/.test(token) || tokenOk(token, shared));
+
+/** Who is posting? The key decides, not what the Pi calls itself. */
+export async function authorize(db: Db, token: string | null, shared: string | undefined, claimedId: unknown): Promise<GatewayAuth> {
+  if (!looksLikeKey(token, shared)) return { ok: false, why: "unknown_key" };
+  const isShared = tokenOk(token, shared);
+  const id = String(claimedId ?? "unknown").slice(0, 64);
+  const hash = hex.fromBytes(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token))));
+  const known = db.gatewayAuth ? await db.gatewayAuth(hash, isShared, id) : null;
+  return known ?? (isShared ? { ok: true, auth: "shared", id, src: null } : { ok: false, why: "unknown_key" });
+}
+
+/** `who`: what authorize() found out. Without it the batch is taken at its word. */
 export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.now() / 1000),
-                                  ackSeq = () => crypto.getRandomValues(new Uint16Array(1))[0]): Promise<BatchResult> {
+                                  who?: GatewayAuth): Promise<BatchResult> {
   const out: BatchResult = { results: [], tx: [] };
-  const gateway = String(batch.gateway_id ?? "unknown").slice(0, 64);
-  const gwSrc = Number.isInteger(batch.gateway_src) && batch.gateway_src >= 0xfff0 && batch.gateway_src < 0xffff
-    ? batch.gateway_src : 0xfff0;
+  const gateway = String(who?.id ?? batch.gateway_id ?? "unknown").slice(0, 64);
+  const gwSrc = Number.isInteger(batch.gateway_src) && batch.gateway_src >= GATEWAY_MIN && batch.gateway_src < 0xffff
+    ? batch.gateway_src : GATEWAY_MIN;
+  if (who?.auth === "own") out.gateway = { id: gateway, src: who.src ?? null };
   const secrets = new Map<number, Uint8Array | null>();
   const secret = async (src: number) => {
     if (!secrets.has(src)) secrets.set(src, await db.boatSecret(src));
@@ -137,8 +173,8 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
           if (typeof res.receivers === "number") detail.receivers = res.receivers;
           if (typeof res.ack_status === "number") detail.ack_status = res.ack_status;
           if (res.status === "ok" || res.status === "duplicate") {
-            const ack = await encodeAck(key, gwSrc, ackSeq(), nowS, f.src, f.seq, res.ack_status ?? 0);
-            out.tx.push(hex.fromBytes(ack));
+            const ack = hex.fromBytes(await answerTo(key, f, res.ack_status ?? 0, nowS));
+            if (!out.tx.includes(ack)) out.tx.push(ack);
           }
           break;
         }
@@ -181,10 +217,12 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
   if (db.logFrames && log.length) {
     try { await db.logFrames(log); } catch (_e) { /* logged by the platform */ }
   }
-  if (db.gatewayHeartbeat) {
-    await db.gatewayHeartbeat(gateway, gwSrc, frames.length, cleanStats(batch.stats));
-  } else {
-    await db.gatewaySeen(gateway, gwSrc, frames.length);
+  // Nor may this: `out` carries the answers to SOS calls, and a post that fails is posted again, for ever.
+  try {
+    if (db.gatewayHeartbeat) await db.gatewayHeartbeat(gateway, gwSrc, frames.length, cleanStats(batch.stats));
+    else await db.gatewaySeen(gateway, gwSrc, frames.length);
+  } catch (e) {
+    console.error("gateway heartbeat failed", gateway, e);
   }
   return out;
 }

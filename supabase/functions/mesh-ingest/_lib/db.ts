@@ -1,7 +1,7 @@
 // Supabase-backed Db for mesh-ingest. Uses the service role: the v11
 // functions are executable by service_role only.
 import { createClient } from "jsr:@supabase/supabase-js@2";
-import type { Db } from "./ingest.ts";
+import type { Db, GatewayAuth } from "./ingest.ts";
 import { hex } from "./codec.ts";
 
 export function makeDb(): Db {
@@ -37,6 +37,13 @@ export function makeDb(): Db {
     },
     async gatewayHeartbeat(id, src, frames, stats) {
       await rpc("mesh_gateway_heartbeat", { p_id: id, p_src: src, p_frames: frames, p_stats: stats });
+    },
+    // v13: a key for each Pi. PGRST202: the function isn't there, so v13 isn't applied yet and only the shared key counts.
+    async gatewayAuth(keyHash, shared, id) {
+      const { data, error } = await sb.rpc("mesh_gateway_auth", { p_key_hash: keyHash, p_shared: shared, p_id: id });
+      if (error?.code === "PGRST202") return null;
+      if (error) throw error;
+      return data as GatewayAuth;
     },
   };
 }

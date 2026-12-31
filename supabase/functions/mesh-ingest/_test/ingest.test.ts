@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { decode, encodeAck, hex, T, verifySignature } from "../_lib/codec.ts";
-import { cleanStats, handleBatch, tokenOk, type Db, type FrameLogRow, type LocationRow, type SosRow } from "../_lib/ingest.ts";
+import { authorize, cleanStats, handleBatch, looksLikeKey, tokenOk, type GatewayAuth, type Db, type FrameLogRow, type LocationRow, type SosRow } from "../_lib/ingest.ts";
 
 const FIX = JSON.parse(readFileSync(new URL("../../../../protocol/fixtures/v3_frames.json", import.meta.url), "utf8"));
 const F: Record<string, Uint8Array> = Object.fromEntries(
@@ -73,12 +73,12 @@ test("boat off a journey: its own position stays private, neighbours still recor
 
 test("SOS: verified, stored, and a signed ACK comes back for the gateway", async () => {
   const db = new MockDb();
-  const out = await handleBatch(db, batch("sos_hop1"), NOW, () => 77);
+  const out = await handleBatch(db, batch("sos_hop1"), NOW);
   assert.equal(out.results[0].result, "ok");
   assert.deepEqual([db.sos[0].src, db.sos[0].seq, db.sos[0].hops, db.sos[0].triggerShortId], [101, 4, 1, 555]);
   assert.equal(out.tx.length, 1);
   const ack = decode(hex.toBytes(out.tx[0]));
-  assert.deepEqual([ack.type, ack.src, ack.seq, ack.ackSrc, ack.ackSeq, ack.hops, ack.ttl], [T.ACK, 0xfff0, 77, 101, 4, 0, 4]);
+  assert.deepEqual([ack.type, ack.src, ack.ackSrc, ack.ackSeq, ack.hops, ack.ttl], [T.ACK, 0xfff0, 101, 4, 0, 4]);
   assert.equal(await verifySignature(KEY, hex.toBytes(out.tx[0])), true);
 });
 
@@ -162,7 +162,7 @@ test("frame log: every frame, rejected and undecodable ones too, with what land 
 
 test("frame log: SOS keeps reason, receivers and land's answer status", async () => {
   const db = new LoggingDb();
-  await handleBatch(db, batch("sos_hop1"), NOW, () => 5);
+  await handleBatch(db, batch("sos_hop1"), NOW);
   assert.deepEqual(db.logged[0].detail, { reason: 1, trigger_user: 555, receivers: 2, ack_status: 0 });
   assert.equal(db.logged[0].result, "ok");
 });
@@ -183,4 +183,63 @@ test("frame log failure never loses a boat's frame or its ACK", async () => {
   const out = await handleBatch(db, batch("sos"), NOW);
   assert.equal(out.results[0].result, "ok");
   assert.equal(out.tx.length, 1);
+});
+
+test("every Pi that heard a call gets the same answer, byte for byte", async () => {
+  const from = async (id: string, src: number, frame: string, at: number, status = 0) => {
+    const db = new MockDb();
+    db.ingestSos = async () => ({ status: "duplicate", ack_status: status });
+    return (await handleBatch(db, { ...batch(frame), gateway_id: id, gateway_src: src }, at)).tx[0];
+  };
+  const a = await from("harbour-1", 0xfff0, "sos", NOW);
+  assert.equal(await from("kovalam-1", 0xfff1, "sos_hop1", NOW + 3), a);        // came another way, a little later
+  assert.notEqual(await from("harbour-1", 0xfff0, "sos", NOW + 30), a);         // the boat still calls: an answer it hasn't had
+  assert.notEqual(await from("harbour-1", 0xfff0, "sos", NOW, 1), a);           // help is on its way: a new answer
+  assert.equal(await verifySignature(KEY, hex.toBytes(a)), true);
+  const twice = await handleBatch(new MockDb(), batch("sos", "sos_hop1"), NOW);
+  assert.equal(twice.tx.length, 1);
+});
+
+test("a heartbeat that fails loses neither frames nor the answer", async () => {
+  const db = new LoggingDb();
+  db.gatewayHeartbeat = async () => { throw new Error("duplicate key value violates unique constraint"); };
+  const error = console.error; console.error = () => {};
+  const out = await handleBatch(db, batch("sos"), NOW);
+  console.error = error;
+  assert.equal(out.tx.length, 1);
+});
+
+const OWN = "bng_" + "0123456789abcdef".repeat(3);
+class KeyDb extends MockDb {
+  asked: unknown[] = [];
+  answer: GatewayAuth | null = { ok: true, auth: "own", id: "kovalam-1", src: 0xfff1 };
+  async gatewayAuth(...a: [string, boolean, string]) { this.asked.push(a); return this.answer; }
+}
+
+test("own key: the database says who it is, and the batch counts for that Pi", async () => {
+  const db = new KeyDb();
+  const who = await authorize(db, OWN, "shared-key", "harbour-1");
+  assert.deepEqual((db.asked[0] as unknown[]).slice(1), [false, "harbour-1"]);
+  assert.match((db.asked[0] as string[])[0], /^[0-9a-f]{64}$/);                 // its hash goes out, not the key
+  const out = await handleBatch(db, batch("relay_two"), NOW, who);              // the batch says harbour-1
+  assert.equal(db.locations[0].gateway, "kovalam-1");
+  assert.equal(db.seen[0][0], "kovalam-1");
+  assert.deepEqual(out.gateway, { id: "kovalam-1", src: 0xfff1 });
+});
+
+test("keys: noise is turned away unasked; the shared one works before v13", async () => {
+  const db = new KeyDb();
+  for (const bad of [null, "", "shared-kex", "bng_short", OWN + "0"]) {
+    assert.equal(looksLikeKey(bad, "shared-key"), false);
+    assert.equal((await authorize(db, bad, "shared-key", "x")).ok, false);
+  }
+  assert.equal(looksLikeKey("", ""), false);
+  assert.equal(looksLikeKey(OWN, undefined), true);                             // no shared key set at all
+  assert.deepEqual(db.asked, []);
+  db.answer = null;                                                             // v13 not applied yet
+  assert.deepEqual(await authorize(db, "shared-key", "shared-key", "harbour-1"), { ok: true, auth: "shared", id: "harbour-1", src: null });
+  assert.equal((await authorize(db, OWN, "shared-key", "harbour-1")).ok, false);
+  db.answer = { ok: false, why: "has_own_key" };
+  assert.equal((await authorize(db, "shared-key", "shared-key", "kovalam-1")).why, "has_own_key");
+  assert.equal((await handleBatch(db, batch("sos"), NOW, { ok: true, auth: "shared", id: "harbour-1", src: null })).gateway, undefined);
 });

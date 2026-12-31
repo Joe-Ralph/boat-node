@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Throwaway Postgres with migrations v1..v12, then:
-#   1. backend/tests/sql/*.sql            (console functions, village limits, retention)
-#   2. revert v12 and apply it again
-#   3. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
+#   1. sql/v12_console.sql                (console functions, village limits, retention)
+#   2. v13 on top, sql/v13_gateways.sql   (Pis' keys and numbers, villages), and the same location from two Pis at once
+#   3. revert v13 (must leave exactly v12), revert v12, apply both again
+#   4. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
 # Run as a non-root user:  backend/tests/run_local.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -25,20 +26,37 @@ fresh_db() {
   for v in 10 11 12; do apply "$1" "$MIG/supabase_schema-v$v.sql"; done
 }
 
+sql() {
+  echo "== $2"
+  env PGOPTIONS=--client-min-messages=notice psql -h "$DIR" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q -o /dev/null -d "$1" -f "$HERE/sql/$2"
+}
+schema() { "$BIN/pg_dump" -h "$DIR" -p "$PORT" -U postgres -s "$1" | grep -v '^\\\|^--\|^$'; }
+
 fresh_db sb
 echo "migrations v1..v12 applied"
-for t in "$HERE"/sql/*.sql; do
-  echo "== $(basename "$t")"
-  env PGOPTIONS=--client-min-messages=notice psql -h "$DIR" -p "$PORT" -U postgres -v ON_ERROR_STOP=1 -q -o /dev/null -d sb -f "$t"
-done
+sql sb v12_console.sql
+apply sb "$MIG/supabase_schema-v13.sql"          # onto a database in use
+fresh_db sb13; schema sb13 >"$DIR/v12.sql"
+apply sb13 "$MIG/supabase_schema-v13.sql"
+sql sb13 v13_gateways.sql
 
-echo "== revert v12, apply v12 again"
-apply sb "$HERE/../migration_reverts/revert_schema-v12.sql"; apply sb "$MIG/supabase_schema-v12.sql"
+echo "== the same location from two Pis at the same moment"
+loc() { "${PSQL[@]}" -At -d sb13 -c "begin; select public.mesh_record_location(115, 99, 8.06, 77.49, 77, 1.5, 214, now(), 0, null, '$1', -8); select pg_sleep($2); commit;" | head -1; }
+two="$( (loc harbour-1 0.6 & sleep 0.2; loc kovalam-1 0 & wait) | sort | xargs)"
+[[ "$two" == "duplicate ok" ]] || { echo "FAIL: $two"; exit 1; }
+echo "stored once"
+
+echo "== reverts"
+apply sb13 "$HERE/../migration_reverts/revert_schema-v13.sql"
+diff "$DIR/v12.sql" <(schema sb13) || { echo "FAIL: the revert does not leave v12"; exit 1; }
+apply sb13 "$HERE/../migration_reverts/revert_schema-v12.sql"
+apply sb13 "$MIG/supabase_schema-v12.sql"; apply sb13 "$MIG/supabase_schema-v13.sql"
 echo "revert and re-apply ok"
 
 if command -v node >/dev/null; then
   echo "== mesh-ingest against Postgres"
   fresh_db sb_ingest
+  apply sb_ingest "$MIG/supabase_schema-v13.sql"
   apply sb_ingest "$HERE/fixtures/mesh_ingest_boats.sql"
   (cd "$ROOT/supabase/functions/mesh-ingest" &&
    MESH_PSQL="psql -h $DIR -p $PORT -U postgres -d sb_ingest" node --test _test/pg_integration.test.ts)
