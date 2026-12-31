@@ -24,6 +24,7 @@ and `../docs/boatnode-v3-slots.md` for when boats send and what they carry.
 | `src/mesh/` | protocol v3: codec, in/out-of-range state, relay table, repeats, send queue, SOS steps |
 | `src/node/boat_node.*` | the whole boat protocol, hardware-free (host-tested) |
 | `src/node/gateway_node.*` | land-gateway protocol (bench gateway + simulation; phase 2 ports it to the Pi) |
+| `src/node/status_light.*`, `position_proof.*` | the light's codes, and who has shown that it has our position |
 | `src/app/board.h` | v1 PCB pin map |
 | `src/app/boat_main.cpp` | boat firmware: radio, GPS, button, light, Bluetooth, watchdog |
 | `src/app/gateway_main.cpp` | bench land gateway on a spare v1 board, prints frames as JSON |
@@ -55,11 +56,17 @@ secret and use the bench key, so register bench boats with secret
 
 | Light | Meaning |
 |---|---|
-| green | in range: land hears this boat directly |
-| blue blink | out of range, a neighbour carried our location in the last 5 min |
-| amber | out of range, nobody has carried us |
-| red fast | SOS active |
-| green pulse | land answered our SOS |
+| green, 1 flash every 4 s | tracked: land has a position we sent in the last 5 min |
+| blue, 2 flashes | another boat is passing our position on |
+| orange, 3 flashes | nobody has confirmed our position (no journey, no GPS fix, nobody near, or not provisioned) |
+| then 1 long red | battery under 20% (needs `HAS_BATT_SENSE`) |
+| red fast | SOS calling |
+| green, stays on | land answered our SOS (for an hour) |
+| white fast, 5 s | a phone has just connected |
+| red slow, again and again | the radio doesn't work |
+
+White for about a second is the start. Rules, battery cost and what to check on a real board: `../docs/boatnode-light.md`.
+For the crew: `../docs/light-guide.pdf`.
 
 ## Button
 

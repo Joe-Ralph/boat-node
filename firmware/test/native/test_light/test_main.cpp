@@ -107,8 +107,8 @@ void test_each_code_looks_as_the_guide_says() {
     StatusLight l;
     if (g.c == LightCode::PHONE) l.phone(1000);
     const uint32_t rounds = g.c == LightCode::PHONE ? 20 : 5;
-    const auto v = watch(l, g.c == LightCode::PHONE ? LightCode::TRACKED : g.c, false, 1000, 500 + rounds * g.period);
-    TEST_ASSERT_EQUAL(rounds * g.flashes, v.size() + (g.c == LightCode::SOS_CALLING ? -2 : 0));     // an SOS starts without the pause
+    const auto v = watch(l, g.c == LightCode::PHONE ? LightCode::TRACKED : g.c, false, 1000, LIGHT_PAUSE_MS + rounds * g.period);
+    TEST_ASSERT_EQUAL(rounds * g.flashes, v.size() - (g.c == LightCode::SOS_CALLING ? LIGHT_PAUSE_MS / g.period : 0));     // an SOS starts without the pause
     for (const auto& f : v) {
       TEST_ASSERT_EQUAL(g.on, f.on);
       const Rgb& c = f.colour;
@@ -133,7 +133,7 @@ void test_low_battery_is_a_long_red_after_a_calm_code() {
   for (LightCode c : ALL) {
     if (c == LightCode::PHONE) continue;
     StatusLight plain, low;
-    const auto a = watch(plain, c, false, 0, 500 + 4 * 4000), b = watch(low, c, true, 0, 500 + 4 * 4000);
+    const auto a = watch(plain, c, false, 0, LIGHT_PAUSE_MS + 4 * 4000), b = watch(low, c, true, 0, LIGHT_PAUSE_MS + 4 * 4000);
     int reds = 0;
     for (const auto& f : b) if (f.on == LOW_BATTERY_FLASH.on_ms && f.colour == LOW_BATTERY_FLASH.colour) ++reds;
     TEST_ASSERT_EQUAL(calm(c) ? 4 : 0, reds);                  // an SOS shows nothing but the SOS
@@ -350,6 +350,50 @@ void test_lands_map() {
   IS(NOT_TRACKED, far);
 }
 
+// With 232 boats or more, two can share a bit. Once such an id is about, only land naming us counts.
+void test_lands_map_in_a_fleet_with_high_ids() {
+  Bench x;
+  x.b.set_journey(true);
+  x.run_s(300);
+  Header h; h.type = PKT_POS; h.src = 7 + HAVE_BITS; h.seq = 1; h.flags = FLAG_JOURNEY | cycle_flags(1);
+  uint8_t f[MAX_FRAME_LEN];
+  x.b.on_rx(f, encode_pos(h, Location{}, f), 5.0f, x.t);
+  for (int i = 0; i < 40; ++i) { x.run_s(1); x.map(7); IS(NOT_TRACKED, x); }
+  x.answered = true;
+  x.run_s(60);
+  IS(TRACKED, x);
+}
+
+// Where each boat sends every 2 minutes, one or two lost positions are no reason for an alarm.
+void test_big_fleets_get_ten_minutes() {
+  for (uint8_t code : {(uint8_t)3, (uint8_t)4}) {
+    BoatNode b;
+    BoatConfig c; c.src = 7;
+    b.begin(c, 0);
+    b.set_journey(true);
+    b.set_fix(true, 95000000, 792000000, 0, 0);
+    uint8_t f[MAX_FRAME_LEN];
+    uint32_t green_until = 0;
+    for (uint32_t t = 0; t < 40 * 60000; t += 10) {
+      if (t % 1000 == 0) b.set_unix_time(T0 + t / 1000, t);
+      Header h; h.type = PKT_BEACON; h.src = PI_A; h.ts = T0 + t / 1000; h.ttl = 1; h.flags = cycle_flags(code);
+      if (t % 30000 == 600) b.on_rx(f, encode_beacon(h, nullptr, 0, nullptr, 0, f), 5.0f, t);
+      b.tick(t);
+      if (const size_t n = b.peek_tx(f, t)) {
+        Frame x;
+        if (t < 15 * 60000 && decode(f, n, &x) == DecOk && x.hdr.type == PKT_POS) {
+          const AckRef me{7, x.hdr.seq};
+          b.on_rx(f, encode_beacon(h, &me, 1, nullptr, 0, f), 5.0f, t);
+        }
+        b.tx_done();
+      }
+      if (b.light(t) == LightCode::TRACKED) green_until = t;
+    }
+    const uint32_t kept = green_until - 15 * 60000;
+    TEST_ASSERT_TRUE(code == 3 ? kept <= PROOF_MAX_AGE_MS : kept > PROOF_MAX_AGE_MS && kept <= PROOF_MAX_AGE_BIG_MS);
+  }
+}
+
 void test_sos_comes_first_and_its_answer_stays_an_hour() {
   Bench x;
   x.b.set_journey(true);
@@ -418,6 +462,8 @@ int main(int, char**) {
   RUN_TEST(test_a_board_land_does_not_know_is_not_tracked);
   RUN_TEST(test_a_pi_without_internet_does_not_count);
   RUN_TEST(test_lands_map);
+  RUN_TEST(test_lands_map_in_a_fleet_with_high_ids);
+  RUN_TEST(test_big_fleets_get_ten_minutes);
   RUN_TEST(test_sos_comes_first_and_its_answer_stays_an_hour);
   RUN_TEST(test_a_new_sos_ends_the_old_answer);
   RUN_TEST(test_low_battery_does_not_flicker);

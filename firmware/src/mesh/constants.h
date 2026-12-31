@@ -164,7 +164,9 @@ constexpr uint8_t  BATT_UNKNOWN           = 0xFF;
 // ---------------------------------------------------------------------------
 // Status light (docs/boatnode-light.md)
 // ---------------------------------------------------------------------------
-constexpr uint32_t PROOF_MAX_AGE_MS       = 5u * 60u * 1000u;    // "tracked": land has a position no older than this (longer in big fleets)
+constexpr uint32_t PROOF_MAX_AGE_MS       = 5u * 60u * 1000u;    // "tracked": land has a position no older than this
+constexpr uint32_t PROOF_MAX_AGE_BIG_MS   = 10u * 60u * 1000u;   // in fleets so big that a boat sends every 2 minutes or less often
+constexpr uint32_t HIGH_IDS_KEPT_MS       = 60u * 60u * 1000u;
 constexpr uint32_t SOS_ANSWER_LIGHT_MS    = 60u * 60u * 1000u;   // how long the light says that land has our call
 constexpr uint8_t  LIGHT_BATT_LOW_PC      = 20;                  // the app warns at the same figure
 constexpr uint8_t  LIGHT_BATT_OK_PC       = 25;

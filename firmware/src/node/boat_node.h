@@ -83,6 +83,8 @@ private:
   SosState    sos_;
   TxQueue     txq_;
   PositionProof proof_;                // who has our position
+  bool     high_ids_ = false;          // boats with ids from HAVE_BITS up are about: a bit in land's map may be theirs
+  uint32_t high_ids_ms_ = 0;
   NodeStats   stats_;
 
   Location loc_;
@@ -147,6 +149,8 @@ private:
   bool     plan_away(uint32_t now_ms);
   void     set_cycle(uint8_t code, bool from_land, uint32_t now_ms);
   void     note_boat(const Frame& f, size_t len, float snr_db, uint32_t now_ms);
+  void     note_id(uint16_t src, uint32_t now_ms) { if (src >= HAVE_BITS) { high_ids_ = true; high_ids_ms_ = now_ms; } }
+  uint32_t proof_age_ms() const;
   uint8_t  gw_hops(uint32_t now_ms) const;
   uint8_t  rank(uint32_t now_ms) const;
   bool     near_caller(uint16_t src) const;

@@ -33,7 +33,7 @@ const LightPattern& light_pattern(LightCode c);
 extern const Flash LOW_BATTERY_FLASH;          // one long red after each round of a calm code
 
 constexpr uint32_t PHONE_LIGHT_MS   = 5000;
-constexpr uint32_t LIGHT_PAUSE_MS   = 500;     // dark before a new code starts, so its flashes can be counted
+constexpr uint32_t LIGHT_PAUSE_MS   = 1000;    // dark before a new code starts, so its flashes can be counted
 constexpr uint32_t LIGHT_LATE_MS    = 30;      // a change this late spoils the count: start the round again
 
 class StatusLight {
