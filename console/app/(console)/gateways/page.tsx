@@ -170,7 +170,7 @@ export default function Gateways() {
   const [added, setAdded] = useState<string | null>(null);
   const all = useMemo(() => data ?? [], [data]);
   // Has the mesh-ingest that knows keys heard anyone yet? With no gateway running there is none to cut off.
-  const ready = all.some((g) => g.last_auth) || !all.some((g) => g.last_seen);
+  const ready = data !== undefined && (all.some((g) => g.last_auth) || !all.some((g) => g.last_seen));
   const shown = all.filter((g) => inVillage(village, g.village_id) || g.id === added);
   if (loading && !data) return <Loading what="gateways" />;
   return (
@@ -189,7 +189,7 @@ export default function Gateways() {
       {[...shown].sort((a, z) => Number(z.id === added) - Number(a.id === added)).map((g) => (
         <GatewayCard key={g.id} g={g} all={all} keys={(keys.data ?? []).filter((k) => k.gateway_id === g.id)} startWithKey={g.id === added} ready={ready} />))}
       {!shown.length ? <div className="card empty">{all.length ? `No gateway in this village yet.` : isSuper ? 'No gateway has reported yet.' : 'Your village has no gateway yet, or a super admin has not set its village.'}</div> : null}
-      {isSuper ? <SharedKey all={all} ready={ready} /> : null}
+      {isSuper && data ? <SharedKey all={all} ready={ready} /> : null}
     </>
   );
 }

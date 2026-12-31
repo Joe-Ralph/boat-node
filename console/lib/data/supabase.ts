@@ -19,6 +19,11 @@ export function supabaseSource(): Source {
   // What this browser changed itself, where the database sends no word of it (settings, keys).
   const here = new Set<(t: Topic) => void>();
   const changed = (t: Topic) => { for (const cb of here) cb(t); };
+  // After a save: packets kept from before go to the village a boat or Pi now has. A few thousand at a time, see schema v13.
+  const moveFrames = async (of: { p_boat: string } | { p_gateway: string }) => {
+    try { while ((await rpc('admin_move_frames', of) as number) > 0); }
+    catch { throw new Error('Saved. The packets kept from before still count for the old village: save again to move them.'); }
+  };
   const rpc = async <T>(fn: string, args: Record<string, unknown> = {}): Promise<T> => {
     const { data, error } = await sb().rpc(fn, args);
     if (error) throw new Error(error.message);
@@ -88,11 +93,15 @@ export function supabaseSource(): Source {
       await rpc('admin_save_settings', { p: Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) });
       changed('settings');
     },
-    saveBoat: (id, f) => rpc('admin_save_boat', { p_id: id, p: f }),
+    async saveBoat(id, f) {
+      const saved = await rpc('admin_save_boat', { p_id: id, p: f }) as string;
+      if (id) await moveFrames({ p_boat: id });
+      return saved;
+    },
     nextMeshSrc: () => rpc('admin_next_mesh_src'),
     provisionBoat: (id, src, secretHex) => rpc('admin_provision_boat', { p_boat_id: id, p_src: src, p_secret_hex: secretHex }),
     async unpairBoat(id) { await rpc('admin_unpair_boat', { p_boat_id: id }); },
-    async saveGateway(id, f) { await rpc('admin_save_gateway', { p_id: id, p: f }); changed('gateways'); },
+    async saveGateway(id, f) { await rpc('admin_save_gateway', { p_id: id, p: f }); changed('gateways'); await moveFrames({ p_gateway: id }); },
     async addGateway(id, f) { await rpc('admin_add_gateway', { p_id: id, p: f }); changed('gateways'); },
     gatewayKeys: () => rpc('admin_gateway_keys'),
     async addGatewayKey(id, keyHash, hint) { await rpc('admin_add_gateway_key', { p_id: id, p_key_hash: keyHash, p_hint: hint }); changed('gateways'); },

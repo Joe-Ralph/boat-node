@@ -164,28 +164,29 @@ begin
   return new;
 end $$;
 
--- A boat or a Pi that gets another village takes its kept packets along, so that the picker shows what the admins there see.
-create or replace function public.mesh_frames_follow_village()
-returns trigger language plpgsql security definer set search_path = public as $$
+-- A boat or a Pi that got another village takes its kept packets along, so that the picker shows what the admins there see.
+-- The console calls this after saving, until nothing is left: some thousand at a time, so that no Pi and no SOS waits for it.
+create or replace function public.admin_move_frames(p_boat uuid default null, p_gateway text default null, p_limit integer default 2000)
+returns integer language plpgsql security definer set search_path = public as $$
+declare
+  v_village uuid;
+  v_n       integer;
 begin
-  if new.village_id is distinct from old.village_id then
-    if tg_table_name = 'boats' then
-      update public.mesh_frames set village_id = new.village_id where boat_id = new.id;
-    else
-      update public.mesh_frames set village_id = new.village_id where boat_id is null and gateway_id = new.id;
-    end if;
+  perform public.console_require();
+  if (p_boat is null) = (p_gateway is null) or not (case when p_boat is null then public.console_can_gateway(p_gateway) else public.console_can_boat(p_boat) end) then
+    raise exception 'not_allowed' using errcode = '42501';
   end if;
-  return null;
+  if p_boat is not null then select village_id into v_village from public.boats where id = p_boat;
+  else select village_id into v_village from public.mesh_gateways where id = p_gateway; end if;
+  with batch as (
+    select id from public.mesh_frames
+     where (p_boat is not null and boat_id = p_boat or p_gateway is not null and boat_id is null and gateway_id = p_gateway)
+       and village_id is distinct from v_village
+     order by id limit least(greatest(p_limit, 1), 5000) for update skip locked)
+  update public.mesh_frames f set village_id = v_village from batch where f.id = batch.id;
+  get diagnostics v_n = row_count;
+  return v_n;
 end $$;
-
-drop trigger if exists mesh_frames_follow_boat on public.boats;
-create trigger mesh_frames_follow_boat
-  after update of village_id on public.boats
-  for each row execute function public.mesh_frames_follow_village();
-drop trigger if exists mesh_frames_follow_gateway on public.mesh_gateways;
-create trigger mesh_frames_follow_gateway
-  after update of village_id on public.mesh_gateways
-  for each row execute function public.mesh_frames_follow_village();
 
 -- May the caller see this Pi and what only it heard?
 create or replace function public.console_can_gateway(p_gateway text)
@@ -465,10 +466,9 @@ declare f text;
 begin
   execute 'revoke all on function public.mesh_gateway_auth(text,boolean,text) from public, anon, authenticated';
   execute 'grant execute on function public.mesh_gateway_auth(text,boolean,text) to service_role';
-  execute 'revoke all on function public.mesh_frames_follow_village() from public, anon, authenticated';
   execute 'revoke all on function public.guard_super_admin() from public, anon, authenticated';
   foreach f in array array[
-    'console_can_gateway(text)', 'admin_unknown_sources(integer,uuid)', 'admin_add_gateway(text,jsonb)',
+    'admin_move_frames(uuid,text,integer)', 'console_can_gateway(text)', 'admin_unknown_sources(integer,uuid)', 'admin_add_gateway(text,jsonb)',
     'admin_gateway_keys()', 'admin_add_gateway_key(text,text,text)', 'admin_cancel_gateway_keys(text)'
   ] loop
     execute format('revoke all on function public.%s from public, anon', f);

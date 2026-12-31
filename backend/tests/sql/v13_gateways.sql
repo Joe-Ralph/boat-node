@@ -178,13 +178,20 @@ select pg_temp.eq((select string_agg(src::text, ',') from public.admin_unknown_s
 
 -- A Pi or a boat that moves to another village takes its packets along
 select public.admin_save_gateway('no-village', jsonb_build_object('name', 'Placed now', 'village_id', :v2));
+select pg_temp.eq(public.admin_move_frames(p_gateway => 'no-village', p_limit => 1), 1, 'its packets follow, some at a time');
+select public.admin_move_frames(p_gateway => 'no-village');
+select pg_temp.eq(public.admin_move_frames(p_gateway => 'no-village'), 0, 'until none is left');
 select pg_temp.eq((select string_agg(src::text, ',' order by src) from public.admin_unknown_sources(24, :v2)), '201,202', 'a board heard before the Pi had a village');
 select public.admin_save_boat('c0000000-0000-0000-0000-000000000001', jsonb_build_object('name', 'Arul Matha', 'village_id', :v2));
+select pg_temp.eq(public.admin_move_frames(p_boat => 'c0000000-0000-0000-0000-000000000001'), 2, 'a boat''s packets too');
 select pg_temp.eq((select count(*) from public.mesh_frames where src = 115 and village_id = :v2), 2::bigint, 'a boat''s packets move with it');
 set request.jwt.claim.sub = :adm1;
 select pg_temp.eq((select count(*) from public.mesh_frames where src = 115), 0::bigint, 'and its old village no longer sees them');
+select pg_temp.fails($q$select public.admin_move_frames(p_boat => 'c0000000-0000-0000-0000-000000000001')$q$, 'not_allowed', 'nor may it move them');
+select pg_temp.fails($q$select public.admin_move_frames()$q$, 'not_allowed', 'one boat or one Pi at a time');
 set request.jwt.claim.sub = :super;
 select public.admin_save_boat('c0000000-0000-0000-0000-000000000001', jsonb_build_object('name', 'Arul Matha', 'village_id', :v1));
+select public.admin_move_frames(p_boat => 'c0000000-0000-0000-0000-000000000001');
 
 -- Who may be super admin ----------------------------------------------------------------------------------
 set request.jwt.claim.sub = 'b0000000-0000-0000-0000-00000000000d';

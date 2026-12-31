@@ -194,11 +194,13 @@ test('gateway numbers: turns as on the radio, and the best one for a new Pi', ()
 
 test('a village admin is not told that no gateway hears a boat that another village\'s hears', () => {
   const f = (b: FleetBoat, g: Gateway[], own: boolean) => ids(diagnose(b, [frame({})], g, S, NOW, String, own)).filter((x) => x.startsWith('gateways'));
-  assert.deepEqual(f(boat(), [], true), ['gateways:info']);
-  assert.deepEqual(f(boat(), [gw({ last_seen: at(200) })], true), ['gateways:info']);
-  assert.deepEqual(f(boat({ last_frame_at: at(300) }), [], true), ['gateways:check']);
-  assert.deepEqual(f(boat({ last_frame_at: at(300) }), [gw({ last_seen: at(200) })], true), ['gateways:fix']);
-  assert.deepEqual(f(boat(), [], false), ['gateways:fix']);
+  const theirs = 'another-village';
+  assert.deepEqual(f(boat({ last_gateway: theirs }), [], true), ['gateways:info']);
+  assert.deepEqual(f(boat({ last_gateway: theirs }), [gw({ last_seen: at(200) })], true), ['gateways:info']);
+  assert.deepEqual(f(boat({ last_gateway: gw({}).id }), [gw({ last_seen: at(12) })], true), ['gateways:fix']);        // its own Pi heard it and has died since
+  assert.deepEqual(f(boat({ last_gateway: theirs, last_frame_at: at(300) }), [], true), ['gateways:check']);
+  assert.deepEqual(f(boat({ last_gateway: theirs, last_frame_at: at(300) }), [gw({ last_seen: at(200) })], true), ['gateways:fix']);
+  assert.deepEqual(f(boat({ last_gateway: theirs }), [], false), ['gateways:fix']);
 });
 
 test('gateway notes: same number, same moment, wrong number, turned away', () => {

@@ -43,7 +43,8 @@ export function diagnose(b: FleetBoat, framesNewestFirst: MeshFrame[], gateways:
 
   // 4. gateways. A village admin sees only the own village's, while any village's may be hearing the boat.
   const heardM = minutesSince(b.last_frame_at, now);
-  if (ownGatewaysOnly && !upGws.length && heardM != null && heardM <= s.console_offline_minutes) {
+  if (ownGatewaysOnly && !upGws.length && heardM != null && heardM <= s.console_offline_minutes
+      && b.last_gateway != null && !gateways.some((g) => g.id === b.last_gateway)) {
     add('gateways', 'info', gateways.length ? 'Your village\'s gateway is down.' : 'Your village has no gateway of its own.', 'Another village\'s gateway hears this boat.');
   } else if (ownGatewaysOnly && !gateways.length) {
     add('gateways', 'check', 'Your village has no gateway of its own.', 'If it should have one, ask a super admin to set its village on Gateways.');

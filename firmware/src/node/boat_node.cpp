@@ -1,3 +1,4 @@
+#include <algorithm>
 #include "node/boat_node.h"
 #include <string.h>
 
@@ -431,7 +432,8 @@ void BoatNode::location_timer(uint32_t now_ms) {
     next_relay_ = true;
     return;
   }
-  if (!extra && slot_turn(slot_) && ++in_turn_ >= LISTEN_IN_TURN_EVERY && plan_away(now_ms)) { in_turn_ = 0; return; }
+  if (!extra && slot_turn(slot_) && ++in_turn_ >= std::max<uint8_t>(LISTEN_IN_TURN_EVERY, LISTEN_IN_TURN_BLOCKS / cycle_blocks(cycle_)) &&
+      plan_away(now_ms)) { in_turn_ = 0; return; }
   plan_own_slot(now_ms);
   // That send stood for the one in our own slot: there we listen this time.
   if (away) {

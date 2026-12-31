@@ -147,7 +147,8 @@ constexpr uint8_t  CYCLE_CODE_MAX         = 6;
 constexpr uint8_t  CYCLE_BLOCKS[CYCLE_CODE_MAX + 1] = {0, 1, 2, 3, 4, 6, 8};   // by code: 30, 60, 90, 120, 180, 240 s
 constexpr uint8_t  CYCLE_CODE_DEFAULT     = 4;      // until land or a neighbour has said
 constexpr uint16_t BOATS_PER_BLOCK        = 54;     // up to so many boats for each block of the cycle; 3 slots stay free
-constexpr uint8_t  LISTEN_IN_TURN_EVERY   = 4;      // a boat whose slot is in a Pi's turn leaves it empty so often, or it would never hear that Pi
+constexpr uint8_t  LISTEN_IN_TURN_EVERY   = 4;      // a boat whose slot is in a Pi's turn leaves it empty so often, or it would never hear that Pi;
+constexpr uint8_t  LISTEN_IN_TURN_BLOCKS  = 12;     // with short cycles once in so many blocks (6 min): the slots it borrows are few
 constexpr uint32_t SOS_HUSH_MS            = 2500;   // locations wait this long after a new SOS is heard
 constexpr uint32_t SOS_HUSH_EVERY_MS      = 10000;  // but not more often than this
 

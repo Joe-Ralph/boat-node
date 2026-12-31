@@ -531,7 +531,7 @@ void test_boat_finds_the_pi_that_sends_in_its_slot() {
     TEST_ASSERT_EQUAL(ids[k] % 57, s.boats[0].slot() % SLOTS_PER_BLOCK);
     s.both(0, GW, false);
     s.both(0, GW + 3 - k, true);                                   // on to the next village, whose Pi has the turn at that slot
-    s.run_s(5 * 60);
+    s.run_s(9 * 60);
     TEST_ASSERT_TRUE(slot_turn(s.boats[0].slot()) != 3 - k);
     TEST_ASSERT_EQUAL((int)LinkPhase::IN_RANGE, (int)s.boats[0].link(s.t));
   }

@@ -82,6 +82,8 @@ export function useData(): Ctx {
   return c;
 }
 
+const GIVE_UP_MS = 15000;
+
 /** Live data for one query. While another question is being answered there is no data, never the last question's. */
 export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | null; reload: () => void; loading: boolean } {
   const { source, bus } = useData();
@@ -90,13 +92,14 @@ export function useLive<T>(q: Query<T>): { data: T | undefined; error: string | 
   qRef.current = q;
   // One load at a time for each question: changes that come meanwhile ask for one more after it. Dropping the load
   // under way instead would show nothing at all once packets come faster than answers.
-  const running = useRef<{ key: string; again: boolean } | null>(null);
+  // One that gets no reply at all is given up after a while, or a dead connection would keep an SOS off the screen.
+  const running = useRef<{ key: string; again: boolean; since: number } | null>(null);
   const live = useRef(true);
 
   const reload = useCallback(() => {
     const { key, load } = qRef.current;
-    if (running.current?.key === key) { running.current.again = true; return; }
-    const mine = (running.current = { key, again: false });
+    if (running.current?.key === key && Date.now() - running.current.since < GIVE_UP_MS) { running.current.again = true; return; }
+    const mine = (running.current = { key, again: false, since: Date.now() });
     const done = (next: (old: { key: string; data?: T; error: string | null }) => { key: string; data?: T; error: string | null }) => {
       if (running.current !== mine) return;               // another question since
       running.current = null;

@@ -5,6 +5,15 @@ It sits beside `admin/` (which stays as it is) and works on a laptop or a phone.
 
 Design: `docs/superpowers/specs/2026-12-20-boatnode-admin-console-design.md`.
 
+## One village at a time
+
+The picker at the top shows the whole coast or one village, on every screen: its boats, its Pis, the packets of its boats and, for boards
+nobody has registered, what its Pis heard. The browser remembers the choice. An SOS from any village always shows and sounds,
+whichever is picked. Village admins have no picker: they see their own village, and the database enforces it.
+
+A Pi without a village shows only under "All villages". After schema v13 set the village of each Pi once, under
+Gateways, Edit, or its village admins don't see it.
+
 ## Screens
 
 | Screen | What it does |
@@ -13,20 +22,22 @@ Design: `docs/superpowers/specs/2026-12-20-boatnode-admin-console-design.md`.
 | Boats | Every boat with its mesh id, state, last heard, path (direct, hops, carried by), SNR and battery. Unregistered boards land hears, with Register. |
 | Add a boat | Details (name, registration, village, owner, device id, board serial, hardware), then provision over USB. |
 | Boat | "Why isn't it connecting?" checklist, facts, read the board over USB (`STATUS?`), provision again, unpair, 24 h signal chart, its frames with a byte-level inspector. |
-| Gateways | Each Pi: up or down, listener version, radio settings, counters, spool backlog, upload errors, and packets it dropped (wrong frequency, wrong SF, CRC) with a likely cause. Super admins edit name, place and notes. |
+| Gateways | Each Pi: up or down, listener version, radio settings, counters, spool backlog, upload errors, and packets it dropped (wrong frequency, wrong SF, CRC) with a likely cause. Super admins add a gateway, edit its name, village, place and number on the radio, make or cancel its key, and turn the shared key off. |
 | Live frames | Every frame land logged with land's result and reason. Filter by boat, kind, gateway, rejected only; pause; inspect. |
 | SOS | Active SOS with Help sent, Resolved and False alarm marks (who and when), an alarm sound and browser notifications, and the history. |
 | Map | Live positions coloured by state, gateways, dashed lines for carried positions, and history playback up to 31 days. |
 | Settings | Frame log retention (14 days to start), online and offline thresholds, gateway down threshold, SOS sound. Super admin only. |
 
-Village admins (`land_admin`) see and change only their own village's boats; the database enforces it.
+Village admins (`land_admin`) see and change only their own village's boats, and see only its gateways and packets; the database enforces it.
+**The app lets any user pick the Land Admin role on their own profile**, and with it a village. Whoever does that can sign in here for that
+village. Nobody can make themselves super admin (schema v13).
 Only `land_admin` and `super_admin` accounts can sign in.
 
 ## Needs
 
-- Schema v12 applied (`backend/migrations/supabase_schema-v12.sql`).
-- mesh-ingest redeployed (it writes the frame log and gateway health).
-- Pi listener 0.3.0 (reports drops and health).
+- Schema v12 and v13 applied, in that order (`backend/migrations/`).
+- mesh-ingest redeployed (it writes the frame log and gateway health, and knows the keys).
+- Pi listener 0.4.0 (takes its number from the console; 0.3.0 reports drops and health, and can use a key of its own too).
 - Firmware with `STATUS?` for the full USB read-out; older boards still answer `ID?` and can be provisioned.
 
 ## Run

@@ -16,7 +16,7 @@ const local = (t: number) => { const d = new Date(t - new Date(t).getTimezoneOff
 
 function MapPage() {
   const params = useSearchParams();
-  const { settings, now, source, village } = useData();
+  const { settings, now, source, village, me } = useData();
   const v = useFleetView();
   const gws = useGateways();
   const [links, setLinks] = useState(true);
@@ -42,12 +42,13 @@ function MapPage() {
     } catch (e) { if (mine === asked.current) setErr(friendlyError(e)); } finally { if (mine === asked.current) setBusy(false); }
   };
   // Another village picked: its boats, not the last one's track.
-  const trackOf = useRef(village);
+  const trackOf = useRef(village), known = useRef(!!me);
   useEffect(() => {
+    if (!known.current) { known.current = !!me; trackOf.current = village; return; }     // still finding out who this is and which village they had
     if (trackOf.current === village) return;
     trackOf.current = village; asked.current++;
     setBoat(''); setTrack(null); setAt(null); setBusy(false);
-  }, [village]);
+  }, [village, me]);
   // Arriving from a boat page shows that boat's last 24 hours.
   useEffect(() => {
     const id = params.get('boat');
