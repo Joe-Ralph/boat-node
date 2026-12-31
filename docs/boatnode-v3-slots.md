@@ -1,11 +1,11 @@
 # BoatNode v3 with time slots
 
-Date: 30 Dec 2026, fourth version (part 11). Branch `claude/boatnode-sos-crowd`, on top of the third
-(28 Dec, `claude/boatnode-any-boat`), the second
+Date: 31 Dec 2026, fifth version (part 12). Branch `claude/boatnode-many-gateways`, on top of the fourth
+(30 Dec, `claude/boatnode-sos-crowd`), the third (28 Dec, `claude/boatnode-any-boat`), the second
 (`claude/boatnode-mesh-slots-2`), the first (`claude/boatnode-mesh-slots`) and `claude/boatnode-hybrid-v3`.
 Part 8 says what the second one changed, part 9 what the third one did so that the size and build of a
-boat matter less, part 10 what no firmware can do about them, and part 11 what the fourth one changed for
-many SOS calls at once.
+boat matter less, part 10 what no firmware can do about them, part 11 what the fourth one changed for
+many SOS calls at once, and part 12 how several land gateways share the channel.
 Builds on `boatnode-v3-relay.md`; where the two differ, this one holds. Same board (ESP32, one
 RFM95), same gateway, same channel and settings (865.2 MHz, SF9), but 17 dBm since the third version. No real board has run it yet:
 the figures come from simulated fleets, see part 6.
@@ -127,7 +127,7 @@ and no delay the average age at 100 boats would still be 30 s: only more radio t
 
 ## 7. What to know before using it
 
-- **Update land first, then every boat.** Old boats can't read HAVE and PACK and send at random
+- **Update land first, then every boat** (with several land gateways, see part 12 for the order). Old boats can't read HAVE and PACK and send at random
   moments. A mixed fleet works, less well.
 - **The clocks are the assumption to test.** Slots leave about 90 ms between neighbours. The
   simulation lets each boat's GPS time be up to 100 ms late. Compare two real boards first. A NEO-6M
@@ -140,7 +140,7 @@ and no delay the average age at 100 boats would still be 30 s: only more radio t
   arrive as often as a 30-byte one. A real receiver doesn't quite. Measure it on two boards.
 - The first and the second version can't share a fleet: PACK and the interval codes differ.
 - About 160 boats can count as in range at once: 8 listings per beacon, 10 minutes.
-- Two gateways that reach the same boats would send their beacons on top of each other. Not solved.
+- Two gateways that reach the same boats sent their beacons on top of each other. Solved in the fifth version, part 12.
 - Beacons and positions are not signed: a forged packet can mislead boats. SOS and answers are.
 - Bluetooth commands still need no pairing (planned since v3).
 
@@ -355,3 +355,95 @@ Tried and left out: counting an answer as one repeat heard, spreading the caller
 calls in the send queue (none gained anything). Letting an answer stop the third call too would bring the 24% to
 about 13%, but someone with a radio could then hold a call back for 102 s, or almost 6 minutes with a low battery.
 A caller with the third version still has that longer limit: its wide calls start with the fourth.
+
+## 12. What the fifth version changed: a gateway in every village
+
+Every Pi on land sent its beacon in the same half second: the start of each 30 s. Boats that two Pis reach heard
+neither. They took themselves for out of range, asked neighbours to carry them, and the channel filled up.
+
+### How the Pis share the channel
+
+A Pi's number decides its turn: `(number - 0xFFF0) % 4`.
+
+| Numbers | Turn | Beacon and map go out |
+|---|---|---|
+| 0xFFF0, 0xFFF4, 0xFFF8, 0xFFFC | 0 | at the start of the 30 s, as one Pi always did |
+| 0xFFF1, 0xFFF5, 0xFFF9, 0xFFFD | 1 | in the second that starts at 29 s |
+| 0xFFF2, 0xFFF6, 0xFFFA, 0xFFFE | 2 | in the second that starts at 28 s |
+| 0xFFF3, 0xFFF7, 0xFFFB | 3 | in the second that starts at 27 s |
+
+- **Four turns along a coast** are enough when Pis with the same turn don't reach the same boats. The console proposes the
+  number whose turn is used farthest away, and warns when two Pis within 30 km share one.
+- **A turn costs two of the boats' slots, and only near that Pi.** Boats keep out of the turns of Pis they hear. A boat
+  whose own slot lies in one would drown that Pi and never hear it. So now and then it sends elsewhere and listens
+  (every fourth cycle; with cycles of 30 and 60 s about every 6 minutes).
+- **Each boat keeps apart** what it knows of each Pi: how well it hears it, and what that Pi has. A location counts as landed
+  when any Pi has it. If Pis name different send cycles, a boat goes by the longest.
+- **SOS answers.** Every Pi that heard a call gets the same answer from the backend, byte for byte. Boats take
+  the copies for one. Each Pi sends it 0.25 s after the one with the turn before, and the second time 1 s
+  more apart, so that copies that met don't meet again.
+- **One Pi alone** with a number of turn 0 sends just as before.
+
+### Measured
+
+200 boats, 16 layouts, 12 SOS calls in each, one at a time. The quick simulator runs this firmware and the Pi's own listener over
+the same modelled channel as before, without waves and antennas. "One" is only the middle Pi switched on.
+
+| | 2 Pis, 2 km apart | 2 Pis, 10 km | 3 Pis, 10 km | 5 Pis, 8 km |
+|---|---|---|---|---|
+| Positions that reach land: one | 97.9% | 97.1% | 97.4% | 95.7% |
+| all, fourth version | 96.3% | 96.9% | 96.6% | 94.1% |
+| **all, taking turns** | **97.9%** | **98.7%** | **98.9%** | **98.2%** |
+| Beacons a boat hears: fourth version | 15% | 43% | 28% | 14% |
+| **taking turns** | **99%** | **98%** | **98%** | **96%** |
+| Boats in range that know it: fourth version | 20% | 54% | 40% | 28% |
+| **taking turns** | **96%** | **98%** | **99%** | **100%** |
+| Senders on air at the same moment, on average, along the coast: fourth version | 1.9 | 1.7 | 1.8 | 2.2 |
+| **taking turns** | **1.3** | **1.2** | **1.1** | **1.1** |
+| Slowest SOS answer of 192: fourth version | 9 s | 22 s | 10 s | 19 s |
+| **taking turns** | **8 s** | **10 s** | **8 s** | **8 s** |
+
+Half of the calls were answered within about 4 s with either.
+
+**Ten neighbours calling within 5 seconds,** 24 layouts, 240 calls. How many waited over a minute for the answer:
+
+| | 2 Pis, 2 km apart | 2 Pis, 10 km | 3 Pis, 10 km | 5 Pis, 8 km |
+|---|---|---|---|---|
+| One Pi | 88 | 78 | 67 | 80 |
+| All, fourth version | 107 | 57 | 48 | 42 |
+| **All, taking turns** | **87** | **44** | **26** | **32** |
+
+Over 72 layouts the last three columns come to 19%, 13% and 13%. In those 2,160 calls one never got to land in 8 minutes, with
+5 Pis: the rare fault at the end of part 11 is still there. The answer usually came after 33 to 39 s; more Pis help because each one hears other
+packets.
+
+One Pi alone, 16 layouts of 200 boats: 97.1% of positions against 97.2% before, SOS answers after 4 s (slowest 10 s) against 4 s
+(slowest 11 s). With ten calls at once, 72 layouts, 37% took over a minute against 39%.
+
+Other runs: random mesh ids 95.2% (fourth version 92.5%), GPS time up to 200 ms late 97.9 to 98.7%, and boats
+still on the fourth version with Pis that take turns 97.8 to 98.1%, with one SOS answer of 192 after 62 s.
+
+### Tried or left out
+
+- **Turns by the half minute** (one Pi sends in this one, the other in the next): 96.2% arrive and only 72% of boats in range know
+  it, for each Pi is heard half as often.
+- **A channel for each village:** 97.9%, but boats of two villages can't hear or carry each other, a call for help
+  included, and each boat would need a setting for its village.
+
+### What to know
+
+- **Update every boat before a Pi gets a number with turn 1, 2 or 3.** A boat with older firmware and no GPS
+  time takes the time from a beacon as if it was sent at the start of the 30 s, and is then up to 29 s off. While older boats
+  are about, use 0xFFF0, 0xFFF4, 0xFFF8 and 0xFFFC, one for each village, and keep those apart.
+- **The Pis' clocks must agree within about 0.1 s.** Run chrony or NTP. A Pi goes by its boats' GPS time when it hears them.
+- 15 Pis at most: that is all the numbers there are.
+- A map covers mesh ids up to 231, as before.
+- Between two villages with fleets of very different size, boats that hear both go by the longer cycle, and land's map for the
+  shorter one can now and then mark a position as landed that isn't. The next one comes a cycle later.
+- Three or more Pis that don't hear each other but share all their boats, 50 to 54 of them: up to 5 boats
+  found no free slot and their positions didn't arrive for 15 minutes. SOS doesn't use slots. Fewer boats, more boats, or Pis that hear each other
+  don't have this.
+- With five or more SOS answers at the same moment both copies from two Pis can still collide now and then (4% with five).
+  The Pi sends a third with its next beacon, and the boat calls again.
+- **Only real hardware can show:** that the SX1302 sends on the private sync word, how well two Pis' clocks agree, and how far
+  one Pi's beacon really reaches into the next village.
