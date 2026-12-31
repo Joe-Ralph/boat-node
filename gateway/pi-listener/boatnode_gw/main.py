@@ -27,6 +27,7 @@ DROPS_KEPT = 24
 
 SEND_DELAY_S = 0.15         # a boat's send starts this long after its slot does: lead, late GPS sentence, channel check
 ANSWER_AGAIN_S = 4.5        # a call's repeats last about 4 s and can drown the first answer
+ANSWER_TURN_S = 0.25        # other Pis get the same answer at the same moment: each sends it this much after the one before
 
 
 class Config:
@@ -151,8 +152,13 @@ class Service:
             # The backend allows 4 repeats: too few for a boat with a low antenna, six boats away from land.
             to = int.from_bytes(frame[14:16], "little")
             frame = p.with_ttl(frame, max(p.TTL_USUAL, self.logic.sos_ttl.get(to, 0)))
-            self.tx_queue.insert(0, frame)
-            self.answers_soon.append((self.clock() + ANSWER_AGAIN_S, frame))
+            now, wait = self.clock(), ANSWER_TURN_S * self.logic.turn
+            if wait:
+                self.answers_soon.append((now + wait, frame))
+            else:
+                self.tx_queue.insert(0, frame)
+            self.answers_soon.append((now + wait + ANSWER_AGAIN_S, frame))
+            self.answers_soon.sort(key=lambda a: a[0])
             self.answers_again.append(frame)
         else:
             self.tx_queue.append(frame)
@@ -162,7 +168,7 @@ class Service:
         if not self.tx_queue or now < self.next_tx_at or not (self.transport and self.downlink_addr):
             return
         frame = self.tx_queue.pop(0)
-        if frame[2] in (p.BEACON, p.HAVE) and (self.wall() + self.clock_shift) % p.BLOCK_S > p.LAND_WINDOW_S:
+        if frame[2] in (p.BEACON, p.HAVE) and not self.in_turn(frame):
             return                                   # waited too long for the forwarder: it would run into boats' slots
         self.transport.sendto(semtech.pull_resp(frame, self.cfg.freq_mhz, self.cfg.datr,
                                                 self.cfg.codr, self.cfg.tx_power), self.downlink_addr)
@@ -170,15 +176,25 @@ class Service:
         # one frame on air at a time, plus a small gap
         self.next_tx_at = now + p.airtime_ms(len(frame)) / 1000 + 0.15
 
+    def in_turn(self, frame: bytes) -> bool:
+        at = (self.wall() + self.clock_shift) % p.BLOCK_S
+        if self.logic.turn == 0:
+            return at <= p.LAND_WINDOW_S
+        return at + p.airtime_ms(len(frame)) / 1000 <= p.turn_end_s(self.logic.turn)
+
     def tick(self) -> None:
         now, utc = self.clock(), self.wall() + self.clock_shift
-        if self.logic.beacon_due(utc):
+        # A turn at the end of the block is short: no beacon is made that would then come too late to be sent.
+        ready = self.logic.turn == 0 or (not self.tx_queue and now >= self.next_tx_at)
+        if ready and self.logic.beacon_due(utc):
             self.queue_tx(self.logic.make_beacon(now, utc))
-            self.queue_tx(self.logic.make_have(utc))
             # no boat sends a location now, so an answer that drowned the first time gets through
-            for frame in self.answers_again[-1:]:
-                self.queue_tx(frame)
+            again = self.answers_again[-1:]
             self.answers_again.clear()
+            if self.logic.turn == 0 or not again:    # a turn at the end of the block has no room for both
+                self.queue_tx(self.logic.make_have(utc))
+            for frame in again:
+                self.queue_tx(frame)
         while self.answers_soon and now >= self.answers_soon[0][0]:
             self.tx_queue.insert(0, self.answers_soon.pop(0)[1])   # boats that have it already don't repeat it again
         self.pump_tx()

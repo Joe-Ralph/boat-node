@@ -15,7 +15,7 @@
 // to a listener script on the Raspberry Pi that drives the SX1302.
 //
 // - Every frame heard is handed to `on_frame` (the backend uplink).
-// - Every 30 s, in land's window of the slot clock (mesh/slots.h), a beacon goes
+// - Every 30 s, in its turn on the slot clock (mesh/slots.h), a beacon goes
 //   out. It says how long the fleet's send cycle is, and lists boats: those
 //   heard directly in turn, the longest unlisted first, then with room left
 //   those that arrived inside RELAY frames. A HAVE frame after it says whose

@@ -141,6 +141,7 @@ private:
   void     plan_own_slot(uint32_t now_ms);
   bool     plan_free_slot(uint32_t now_ms, uint32_t within_ms);
   void     move_slot(uint32_t now_ms);
+  bool     lands_slot(uint16_t slot, uint32_t now_ms) const;
   void     set_cycle(uint8_t code, bool from_land, uint32_t now_ms);
   void     note_boat(const Frame& f, size_t len, float snr_db, uint32_t now_ms);
   uint8_t  gw_hops(uint32_t now_ms) const;

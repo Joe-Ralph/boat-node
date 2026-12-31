@@ -22,6 +22,23 @@ constexpr int slot_at(uint32_t in_cycle_ms) {
   const uint32_t in_block = in_cycle_ms % BLOCK_MS;
   return in_block < LAND_WINDOW_MS ? -1 : (int)((in_cycle_ms / BLOCK_MS) * SLOTS_PER_BLOCK + (in_block - LAND_WINDOW_MS) / SLOT_MS);
 }
+
+// The turns of the Pis on land (see LAND_TURNS). 0 is land's window at the start of the block.
+constexpr uint8_t  turn_of(uint16_t gw_src)    { return (uint8_t)((gw_src - ADDR_GATEWAY_MIN) % LAND_TURNS); }
+constexpr uint32_t turn_start_ms(uint8_t turn) { return turn ? BLOCK_MS - turn * LAND_TURN_MS : 0; }
+constexpr uint32_t beacon_at_ms(uint8_t turn)  { return turn ? turn_start_ms(turn) + TURN_BEACON_AT_MS : BEACON_AT_MS; }
+constexpr uint32_t turn_end_ms(uint8_t turn)   { return turn ? turn_start_ms(turn) + LAND_TURN_MS : LAND_WINDOW_MS; }
+// Whose turn a boat's slot falls into, 0 if in none.
+constexpr uint8_t  slot_turn(uint16_t slot) {
+  const uint32_t left = BLOCK_MS - LAND_WINDOW_MS - (slot % SLOTS_PER_BLOCK) * SLOT_MS;    // from the slot's start to the block's end
+  return left <= (LAND_TURNS - 1) * LAND_TURN_MS ? (uint8_t)((left + LAND_TURN_MS - 1) / LAND_TURN_MS) : 0;
+}
+// Which turn a beacon went out in, from the second in it.
+constexpr uint8_t  turn_at(uint32_t unix_s) {
+  const uint32_t left = BLOCK_MS / 1000 - unix_s % (BLOCK_MS / 1000);
+  return left < LAND_TURNS ? (uint8_t)left : 0;
+}
+
 constexpr uint8_t cycle_code_of(uint8_t flags) { return (flags & FLAG_CYCLE_MASK) >> FLAG_CYCLE_SHIFT; }
 constexpr uint8_t cycle_flags(uint8_t code)    { return (uint8_t)(code << FLAG_CYCLE_SHIFT); }
 
@@ -55,7 +72,7 @@ public:
   // Land's beacon was on air until now: used by a boat whose GPS gives no time.
   void beacon(uint32_t unix_s, size_t len, uint32_t now_ms) {
     if (src_ == GPS && now_ms - last_gps_ms_ < 30u * 60u * 1000u) return;
-    offset_ = (int64_t)(unix_s - unix_s % (BLOCK_MS / 1000)) * 1000 + BEACON_AT_MS + airtime_ms(len) - now_ms;
+    offset_ = (int64_t)(unix_s - unix_s % (BLOCK_MS / 1000)) * 1000 + beacon_at_ms(turn_at(unix_s)) + airtime_ms(len) - now_ms;
     src_ = BEACON;
   }
   bool    ok() const { return src_ != NONE; }

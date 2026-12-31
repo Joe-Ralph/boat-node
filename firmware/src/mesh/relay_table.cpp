@@ -38,19 +38,20 @@ void RelayTable::on_overheard(uint16_t src, uint16_t seq) {
   }
 }
 
-void RelayTable::on_gateway_ack(uint16_t src, uint16_t seq) {
+void RelayTable::on_gateway_ack(uint16_t src, uint16_t seq, uint16_t gw) {
   for (auto& r : rows_)
-    if (r.used && r.src == src && !seq_newer(r.seq, seq)) r.done = true;
+    if (r.used && r.src == src && !seq_newer(r.seq, seq)) { r.done = true; r.landed_at = gw; }
 }
 
-void RelayTable::on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[]) {
+void RelayTable::on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw) {
   for (auto& r : rows_) {
     if (!r.used || (uint16_t)(seq - r.seq) >= blocks) continue;
     const uint16_t b = r.src % HAVE_BITS;
     // It sent twice in one cycle: land may have the first of them and not this one.
     if (bits[b / 8] >> (b % 8) & 1 && r.copies == 0 && r.before && (uint16_t)(r.seq - r.before) < blocks) continue;
-    if (bits[b / 8] >> (b % 8) & 1) r.done = true;
-    else { r.done = false; r.copies = 0; r.missing = true; }
+    if (bits[b / 8] >> (b % 8) & 1) { r.done = true; r.landed_at = gw; }
+    // The bit can stand for another location of that boat in the same cycle. So the Pi that set it may take it back.
+    else if (!r.landed_at || r.landed_at == gw) { r.landed_at = 0; r.done = false; r.copies = 0; r.missing = true; }
   }
 }
 

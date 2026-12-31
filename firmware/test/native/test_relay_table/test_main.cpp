@@ -130,6 +130,23 @@ void test_land_says_what_it_has() {
   TEST_ASSERT_TRUE(e[0].src + e[1].src == 13);
 }
 
+// Two Pis: what one has, the other may well lack. It is on land.
+void test_what_one_pi_has_another_need_not() {
+  RelayTable t;
+  t.upsert(5, 100, at(1), 0);
+  t.upsert(6, 100, at(1), 0);
+  uint8_t has5[HAVE_BYTES] = {}, none[HAVE_BYTES] = {};
+  has5[0] = 1 << 5;
+  t.on_have(100, 1, has5, 0xFFF0);
+  t.on_have(100, 1, none, 0xFFF1);
+  TEST_ASSERT_EQUAL(1, t.pending(2000));                  // only 6 is wanted
+  t.on_have(100, 1, none, 0xFFF0);                        // the Pi that set the bit takes it back
+  TEST_ASSERT_EQUAL(2, t.pending(2000));
+  t.on_gateway_ack(5, 100, 0xFFF1);
+  t.on_have(100, 1, none, 0xFFF0);
+  TEST_ASSERT_EQUAL(1, t.pending(2000));
+}
+
 // It sent twice within one cycle. "Land has one of this cycle" may mean the first.
 void test_second_location_of_a_cycle_is_not_taken_for_the_first() {
   RelayTable t;
@@ -219,6 +236,7 @@ int main(int, char**) {
   RUN_TEST(test_age_counts_from_when_it_was_made);
   RUN_TEST(test_what_land_lacks_goes_first);
   RUN_TEST(test_land_says_what_it_has);
+  RUN_TEST(test_what_one_pi_has_another_need_not);
   RUN_TEST(test_overheard_older_keeps_ours);
   RUN_TEST(test_second_location_of_a_cycle_is_not_taken_for_the_first);
   RUN_TEST(test_carried_twice_then_done);

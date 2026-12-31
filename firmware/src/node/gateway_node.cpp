@@ -101,7 +101,9 @@ void GatewayNode::tick(uint32_t now_ms) {
   if (clock_.ok()) {
     const int64_t utc = clock_.utc(now_ms);
     const int64_t block = utc / BLOCK_MS, in = utc % BLOCK_MS;
-    if (block == last_block_ || in < (int64_t)BEACON_AT_MS || in >= (int64_t)LAND_WINDOW_MS) return;
+    // In this gateway's turn, and early enough to end in it.
+    const uint8_t turn = turn_of(src_);
+    if (block == last_block_ || in < (int64_t)beacon_at_ms(turn) || in >= (int64_t)(turn_end_ms(turn) - (turn ? 400 : 0))) return;
     last_block_ = block;
   } else {
     if ((int32_t)(now_ms - next_beacon_ms_) < 0) return;
@@ -143,7 +145,9 @@ void GatewayNode::send_beacon(uint32_t now_ms) {
   txq_.push(PRIO_CONTROL, out, n);
 
   if (!clock_.ok()) return;
-  h.type = PKT_HAVE; h.seq = (uint16_t)(clock_.utc(now_ms) / BLOCK_MS - 1);
+  h.type = PKT_HAVE;
+  // At the end of a block that block's boats have all sent. At its start the one before is the last.
+  h.seq = (uint16_t)(clock_.utc(now_ms) / BLOCK_MS - (turn_of(src_) ? 0 : 1));
   // Whose location of the last cycle is here? Two boats can share a bit: it has
   // to be true of both. (Older firmware counts its seqs from 1: never here, and not waited for.)
   uint8_t have[HAVE_BYTES] = {};

@@ -29,9 +29,27 @@ LAND_WINDOW_S = 1.5
 BEACON_AT_S = 0.3
 SLOT_S = 0.5
 SLOTS_PER_BLOCK = 57
+# Several Pis take turns (constants.h, LAND_TURNS): the first has the window at the start of the block, the others a second
+# each at its end, taken from the boats' last slots: at 29, 28 and 27 s.
+LAND_TURNS = 4
+LAND_TURN_S = 1.0
+TURN_BEACON_AT_S = 0.1
 CYCLE_BLOCKS = (0, 1, 2, 3, 4, 6, 8, 0)   # by code: 30, 60, 90, 120, 180, 240 s
 CYCLE_MAX = 6
 BOATS_PER_BLOCK = 54                 # up to so many boats for each block of the cycle
+
+
+def turn_of(gw_src: int) -> int:
+    return (gw_src - GATEWAY_MIN) % LAND_TURNS
+
+
+def beacon_at_s(turn: int) -> float:
+    """Where in the block the Pi with this turn starts its beacon."""
+    return BLOCK_S - turn * LAND_TURN_S + TURN_BEACON_AT_S if turn else BEACON_AT_S
+
+
+def turn_end_s(turn: int) -> float:
+    return BLOCK_S - (turn - 1) * LAND_TURN_S if turn else LAND_WINDOW_S
 
 
 def cycle_for(boats: int, now: int) -> int:

@@ -114,6 +114,36 @@ class LogicTests(unittest.TestCase):
         self.assertFalse(g.beacon_due(1766220031.5))
         self.assertTrue(g.beacon_due(1766220060.9))
 
+    def test_each_pi_sends_in_its_own_turn(self):
+        t0 = 1766220000
+        for src, first, last in ((0xFFF0, 0.3, 1.45), (0xFFF1, 29.1, 29.55), (0xFFF2, 28.1, 28.55), (0xFFF3, 27.1, 27.55),
+                                 (0xFFF4, 0.3, 1.45), (0xFFFE, 28.1, 28.55)):
+            g = GatewayLogic(src)
+            due = [x / 100 for x in range(3000) if g.beacon_due(t0 + x / 100)]
+            self.assertAlmostEqual(due[0], first, delta=0.02)
+            self.assertLess(due[-1], last + 0.06)
+            g.make_beacon(0, t0 + first)
+            self.assertFalse(g.beacon_due(t0 + last))
+            self.assertTrue(g.beacon_due(t0 + 30 + first + 0.01))
+
+    def test_turns_match_the_firmware(self):
+        import re
+        text = (Path(__file__).resolve().parents[3] / "firmware/src/mesh/constants.h").read_text()
+        const = {k: int(v) for k, v in re.findall(r"constexpr \w+\s+(\w+)\s*= (\d+);", text)}
+        self.assertEqual((p.LAND_TURNS, p.LAND_TURN_S * 1000, p.TURN_BEACON_AT_S * 1000, p.BEACON_AT_S * 1000),
+                         (const["LAND_TURNS"], const["LAND_TURN_MS"], const["TURN_BEACON_AT_MS"], const["BEACON_AT_MS"]))
+
+    def test_at_the_end_of_a_block_its_map_covers_that_block(self):
+        g = GatewayLogic(0xFFF1)
+        g.cycle = 2
+        block = 1766220060 // 30 & 0xFFFF
+        g._note(12, block, True, 0)
+        g._note(13, block - 1, True, 0)
+        g._note(14, block - 2, True, 0)
+        f = p.decode(g.make_have(1766220060 + 29.1))
+        self.assertEqual(f.seq, block)
+        self.assertEqual([i for i in range(p.HAVE_BITS) if f.have[i // 8] >> (i % 8) & 1], [12, 13])
+
     def test_says_whose_locations_of_the_last_cycle_it_has(self):
         g = GatewayLogic()
         g.cycle = 2                                            # 60 s, two blocks
@@ -254,6 +284,44 @@ class AnswerTests(unittest.TestCase):
             t[0] += 0.05
         self.assertEqual([round(x) for x, ty in sent if ty == p.ACK], [3, 8, 31])
         self.assertEqual([ty for x, ty in sent if 30 <= x < 31.5], [p.BEACON, p.HAVE, p.ACK])
+
+    def sends(self, src, until, answer_at=3.0, step=0.01):
+        """What a Pi with this address sends, as (start, end, type), when an answer comes from the backend."""
+        t = [1766220000.0]
+        svc = Service(Config({"BOATNODE_LOG_FRAMES": "0", "BOATNODE_GATEWAY_SRC": hex(src)}), clock=lambda: t[0], wall=lambda: t[0])
+        sent, given = [], []
+
+        class Wire:
+            def sendto(self, data, addr):
+                raw = base64.b64decode(json.loads(data[4:])["txpk"]["data"])
+                at = t[0] - 1766220000
+                sent.append((at, at + p.airtime_ms(len(raw)) / 1000, p.decode(raw).type))
+        svc.transport, svc.downlink_addr = Wire(), ("127.0.0.1", 1)
+        svc.on_frame(F["pos_relay_req"], 5.0, -80)
+        while t[0] - 1766220000 < until:
+            if not given and t[0] - 1766220000 >= answer_at:
+                given.append(svc.queue_tx(F["ack"], front=True))
+            svc.tick()
+            t[0] += step
+        return sent
+
+    def test_pis_that_get_one_answer_do_not_send_over_each_other(self):
+        sent = {turn: self.sends(0xFFF0 + turn, 62) for turn in range(p.LAND_TURNS)}
+        for turn, s in sent.items():
+            self.assertEqual(sum(ty == p.ACK for *_, ty in s), 3, turn)       # at once, after the repeats, in its next turn
+            self.assertEqual(sum(ty == p.BEACON for *_, ty in s), 3 if turn == 0 else 2)
+        flat = sorted((a, b, turn) for turn, s in sent.items() for a, b, _ in s)
+        for (_, end, x), (start, _, y) in zip(flat, flat[1:]):
+            self.assertLessEqual(end, start + 0.02, (x, y, start))
+
+    def test_an_answer_in_the_way_costs_the_beacon_not_the_boats_slots(self):
+        for turn in range(1, p.LAND_TURNS):
+            begin = 30 - turn
+            for late in (-0.3, 0.0, 0.05, 0.3, 0.6):
+                for start, end, ty in self.sends(0xFFF0 + turn, 32, answer_at=begin + late):
+                    if ty in (p.BEACON, p.HAVE):
+                        self.assertGreaterEqual(start, begin)
+                        self.assertLessEqual(end, begin + 1.01)
 
     def test_a_call_from_far_out_gets_its_answer_back_and_into_the_backend(self):
         up, sent = [], []

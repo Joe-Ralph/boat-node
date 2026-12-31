@@ -1,7 +1,7 @@
 """Land-gateway behaviour, hardware-free. Mirrors firmware/src/node/gateway_node.cpp.
 
 - Every new frame goes to the backend (POS, RELAY, SOS, CANCEL).
-- Every 30 s, in land's window of the slot clock, a beacon says how long the
+- Every 30 s, in this Pi's turn on the slot clock, a beacon says how long the
   fleet's send cycle is and lists 8 boats: those heard directly in turn, the
   longest unlisted first (it decides whether a boat counts as "in range"), then
   with room left those that arrived inside RELAY frames. A HAVE frame after it
@@ -38,6 +38,7 @@ class _Boat:
 class GatewayLogic:
     def __init__(self, gw_src: int = p.GATEWAY_MIN):
         self.gw_src = gw_src
+        self.turn = p.turn_of(gw_src)
         self.beacon_seq = 0
         self.beacon_block = -1       # the 30 s block the last beacon went out in
         self.cycle = 1               # code, see protocol.CYCLE_BLOCKS
@@ -113,8 +114,10 @@ class GatewayLogic:
 
     # ------------------------------------------------------------------ beacon
     def beacon_due(self, utc: float) -> bool:
-        """utc: unix time of the slot clock. Once in every block, inside land's window."""
-        return int(utc // p.BLOCK_S) != self.beacon_block and p.BEACON_AT_S <= utc % p.BLOCK_S < p.LAND_WINDOW_S
+        """utc: unix time of the slot clock. Once in every block, in this Pi's turn and early enough to end in it."""
+        at = p.beacon_at_s(self.turn)
+        until = p.LAND_WINDOW_S if self.turn == 0 else p.turn_end_s(self.turn) - 0.4
+        return int(utc // p.BLOCK_S) != self.beacon_block and at <= utc % p.BLOCK_S < until
 
     def make_beacon(self, now: float, utc: float) -> bytes:
         self.beacon_block = int(utc // p.BLOCK_S)
@@ -139,7 +142,8 @@ class GatewayLogic:
         return p.encode_beacon(self.gw_src, self.beacon_seq, int(utc), direct, relayed, code << p.CYCLE_SHIFT)
 
     def make_have(self, utc: float) -> bytes:
-        block = int(utc // p.BLOCK_S) - 1 & 0xFFFF
+        # At the end of a block that block's boats have all sent. At its start the one before is the last.
+        block = int(utc // p.BLOCK_S) - (0 if self.turn else 1) & 0xFFFF
         have, lacks = set(), set()
         for src, b in self._boats.items():
             since = (block - b.seq + 1 & 0xFFFF) - 1     # -1: a boat that sent twice in a block is one ahead

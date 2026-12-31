@@ -1,10 +1,11 @@
-// Fleet simulation: several BoatNodes and one GatewayNode share one simulated
+// Fleet simulation: several BoatNodes and one to four GatewayNodes share one simulated
 // channel. `link[a][b]` says whether b hears a. Time runs in 10 ms steps, and a
 // frame arrives once its time on air is over; frames don't collide here.
 // This exercises the whole scheme end to end without radios.
 
 #include <unity.h>
 #include <string.h>
+#include <algorithm>
 #include <set>
 #include <utility>
 #include <vector>
@@ -13,15 +14,18 @@
 
 namespace {
 
-constexpr int MAXN = 8;            // boats; gateway is index MAXN
+constexpr int MAXN = 8;            // boats; gateways are at index MAXN and up
 constexpr int GW = MAXN;
+constexpr int MAXG = 4;
 constexpr uint16_t GW_SRC = 0xFFF0;
 
 struct Sim {
   BoatNode    boats[MAXN];
   int         n = 0;
-  GatewayNode gw;
-  bool        link[MAXN + 1][MAXN + 1] = {};
+  GatewayNode gws[MAXG];
+  GatewayNode& gw = gws[0];
+  int         n_gw = 1;
+  bool        link[MAXN + MAXG][MAXN + MAXG] = {};
   uint32_t    t = 0;
   std::set<std::pair<uint16_t, uint16_t>> land_loc;   // (src, seq) of locations land got
   std::set<uint16_t> land_srcs;                       // boats land has a location for
@@ -32,8 +36,8 @@ struct Sim {
   struct Flying { uint32_t at; int from; std::vector<uint8_t> f; };
   std::vector<Flying> flying;
   struct Sent { int from; uint32_t at, ms; };
-  std::vector<Sent> sent_locations;
-  uint32_t busy_until[MAXN + 1] = {};
+  std::vector<Sent> sent_locations, sent_by_land;
+  uint32_t busy_until[MAXN + MAXG] = {};
 
   static uint16_t src_of(int i) { return (uint16_t)(100 + i); }
   static void key_of(uint16_t src, uint8_t k[16]) { for (int i = 0; i < 16; ++i) k[i] = (uint8_t)(src * 7 + i); }
@@ -59,8 +63,9 @@ struct Sim {
     if (f.hdr.type == PKT_CANCEL) s->land_cancel++;
   }
 
-  void setup(int boats, bool journey = true) {
+  void setup(int boats, bool journey = true, int gateways = 1) {
     n = boats;
+    n_gw = gateways;
     for (int i = 0; i < n; ++i) {
       BoatConfig c; c.src = src_of(i); key_of(c.src, c.key);
       boats_begin(i, c);
@@ -68,8 +73,10 @@ struct Sim {
       this->boats[i].set_fix(true, 95000000 + i * 1000, 792000000, 200, 9000);
       this->boats[i].set_battery(80);
     }
-    gw.begin(GW_SRC, &Sim::lookup, &Sim::sink, this, 0);
-    gw.set_unix_time(1766220000, 0);
+    for (int g = 0; g < n_gw; ++g) {
+      gws[g].begin((uint16_t)(GW_SRC + g), &Sim::lookup, &Sim::sink, this, 0);
+      gws[g].set_unix_time(1766220000, 0);
+    }
   }
   void boats_begin(int i, const BoatConfig& c) { boats[i].begin(c, t + i * 37); }
 
@@ -79,12 +86,14 @@ struct Sim {
     airtime_frames++;
     flying.push_back({t + airtime_ms(len), from, std::vector<uint8_t>(buf, buf + len)});
     busy_until[from] = t + airtime_ms(len);
-    if (from != GW && (buf[2] == PKT_POS || buf[2] == PKT_RELAY || buf[2] == PKT_PACK)) sent_locations.push_back({from, t, airtime_ms(len)});
+    if (from >= GW) sent_by_land.push_back({from, t, airtime_ms(len)});
+    if (from < GW && (buf[2] == PKT_POS || buf[2] == PKT_RELAY || buf[2] == PKT_PACK)) sent_locations.push_back({from, t, airtime_ms(len)});
   }
   void deliver(int from, const uint8_t* buf, size_t len) {
     for (int to = 0; to < n; ++to)
       if (to != from && link[from][to]) boats[to].on_rx(buf, len, 0.0f, t);
-    if (from != GW && link[from][GW]) gw.on_rx(buf, len, 0.0f, t);
+    for (int g = 0; g < n_gw; ++g)
+      if (from != GW + g && link[from][GW + g]) gws[g].on_rx(buf, len, 0.0f, t);
   }
 
   void step() {
@@ -96,7 +105,7 @@ struct Sim {
       deliver(x.from, x.f.data(), x.f.size());
     }
     if (t % 1000 == 0) {
-      gw.set_unix_time(1766220000 + t / 1000, t);
+      for (int g = 0; g < n_gw; ++g) gws[g].set_unix_time(1766220000 + t / 1000, t);
       for (int i = 0; i < gps_boats; ++i) boats[i].set_unix_time(1766220000 + t / 1000, t);
     }
     for (int i = 0; i < n; ++i) {
@@ -105,10 +114,11 @@ struct Sim {
       size_t len = boats[i].peek_tx(buf, t);
       if (len) { boats[i].tx_done(); send(i, buf, len); }
     }
-    if (t >= busy_until[GW]) {
-      gw.tick(t);
-      size_t len = gw.peek_tx(buf);
-      if (len) { gw.tx_done(); send(GW, buf, len); }
+    for (int g = 0; g < n_gw; ++g) {
+      if (t < busy_until[GW + g]) continue;
+      gws[g].tick(t);
+      size_t len = gws[g].peek_tx(buf);
+      if (len) { gws[g].tx_done(); send(GW + g, buf, len); }
     }
     t += 10;
   }
@@ -407,6 +417,101 @@ void test_slots_never_overlap() {
   }
 }
 
+// Four Pis in reach of the same boats: each sends in its own turn, and the boats' slots keep clear of all of them.
+// Two boats' ids put them on the last slots of the block, which three of the Pis use: they move.
+void test_four_pis_take_turns() {
+  Sim& s = *sim;
+  s.setup(8, true, 4);
+  s.gps_boats = 8;
+  for (int i = 0; i < 2; ++i) {
+    BoatConfig c; c.src = (uint16_t)(3 * SLOTS_PER_BLOCK + 56 - i * 3); Sim::key_of(c.src, c.key);   // slots 56 and 53 of a block
+    s.boats[7 - i].begin(c, 0);
+    s.boats[7 - i].set_journey(true);
+    s.boats[7 - i].set_fix(true, 95000000, 792000000, 200, 9000);
+  }
+  for (int i = 0; i < 8; ++i) for (int g = 0; g < 4; ++g) s.both(i, GW + g, true);
+  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) if (i != j) s.link[i][j] = true;
+  s.run_s(10 * 60);
+  s.sent_locations.clear();
+  s.sent_by_land.clear();
+  s.run_s(20 * 60);
+  TEST_ASSERT_EQUAL(40 * 4 * 2, s.sent_by_land.size());            // a beacon and a map from each in every block
+  TEST_ASSERT_TRUE(s.sent_locations.size() > 8 * 18);
+  std::vector<Sim::Sent> all = s.sent_locations;
+  all.insert(all.end(), s.sent_by_land.begin(), s.sent_by_land.end());
+  std::sort(all.begin(), all.end(), [](const Sim::Sent& a, const Sim::Sent& b) { return a.at < b.at; });
+  for (size_t i = 1; i < all.size(); ++i) TEST_ASSERT_TRUE(all[i - 1].at + all[i - 1].ms <= all[i].at);
+  for (int i = 0; i < 8; ++i) TEST_ASSERT_EQUAL((int)LinkPhase::IN_RANGE, (int)s.boats[i].link(s.t));
+}
+
+// With one Pi nothing changes for the boats: the last slots of a block are theirs.
+void test_with_one_pi_boats_keep_the_last_slots() {
+  Sim& s = *sim;
+  s.setup(1);
+  s.gps_boats = 1;
+  BoatConfig c; c.src = 169; Sim::key_of(c.src, c.key);             // 169 % 57 = 55
+  s.boats[0].begin(c, 0);
+  s.boats[0].set_journey(true);
+  s.both(0, GW, true);
+  s.run_s(10 * 60);
+  TEST_ASSERT_EQUAL(55, s.boats[0].slot() % SLOTS_PER_BLOCK);
+}
+
+// A boat without GPS time takes the time from beacons, whichever turn they come in.
+void test_time_from_a_pi_with_a_later_turn() {
+  for (int g = 0; g < 4; ++g) {
+    tearDown(); setUp();
+    Sim& s = *sim;
+    s.setup(2, true, 4);
+    s.gps_boats = 1;
+    s.both(0, GW + g, true); s.both(1, GW + g, true);
+    s.both(0, 1, true);
+    s.run_s(10 * 60);
+    TEST_ASSERT_TRUE(s.boats[1].slotted());
+    s.sent_locations.clear();
+    s.run_s(10 * 60);
+    for (const auto& a : s.sent_locations) {
+      const uint32_t in = a.at % BLOCK_MS;
+      TEST_ASSERT_TRUE(in >= LAND_WINDOW_MS && (in - LAND_WINDOW_MS) % SLOT_MS < 120);
+    }
+  }
+}
+
+// Only one Pi hears the boat between: it goes on carrying nothing twice because the other Pi lacks it.
+void test_a_pi_that_lacks_a_location_does_not_ask_for_what_another_has() {
+  size_t sent[2];
+  for (int two = 0; two < 2; ++two) {
+    tearDown(); setUp();
+    Sim& s = *sim;
+    s.setup(3, true, 1 + two);
+    s.gps_boats = 3;
+    s.both(0, GW, true);
+    s.both(1, 0, true); s.both(2, 0, true);
+    if (two) s.link[GW + 1][0] = true;                             // the boat hears the second Pi, which hears nobody
+    s.run_s(30 * 60);
+    sent[two] = s.sent_locations.size();
+    TEST_ASSERT_TRUE(s.land_srcs_with_position.count(Sim::src_of(2)));
+  }
+  TEST_ASSERT_TRUE(sent[1] <= sent[0] + 4);
+}
+
+// The boat sails from one village to the next: in range all along, and the call reaches land through either Pi.
+void test_boat_sails_from_one_pi_to_the_next() {
+  Sim& s = *sim;
+  s.setup(1, true, 2);
+  s.gps_boats = 1;
+  s.both(0, GW, true);
+  s.run_s(5 * 60);
+  s.both(0, GW + 1, true);
+  s.run_s(5 * 60);
+  s.both(0, GW, false);
+  for (int i = 0; i < 20; ++i) { s.run_s(30); TEST_ASSERT_EQUAL((int)LinkPhase::IN_RANGE, (int)s.boats[0].link(s.t)); }
+  s.boats[0].trigger_sos(1, 555, s.t);
+  s.run_s(20);
+  TEST_ASSERT_TRUE(s.land_sos >= 1);
+  TEST_ASSERT_EQUAL((int)SosPhase::ACKED, (int)s.boats[0].sos_phase());
+}
+
 // Two boats whose ids fall on the same slot notice, and one moves away.
 void test_two_boats_on_one_slot_part() {
   Sim& s = *sim;
@@ -659,6 +764,11 @@ int main(int, char**) {
   RUN_TEST(test_two_carriers_share_the_work);
   RUN_TEST(test_airtime_budget_eight_boats);
   RUN_TEST(test_slots_never_overlap);
+  RUN_TEST(test_four_pis_take_turns);
+  RUN_TEST(test_with_one_pi_boats_keep_the_last_slots);
+  RUN_TEST(test_time_from_a_pi_with_a_later_turn);
+  RUN_TEST(test_a_pi_that_lacks_a_location_does_not_ask_for_what_another_has);
+  RUN_TEST(test_boat_sails_from_one_pi_to_the_next);
   RUN_TEST(test_two_boats_on_one_slot_part);
   RUN_TEST(test_position_from_two_steps_out_reaches_land);
   RUN_TEST(test_position_and_sos_from_six_steps_out);

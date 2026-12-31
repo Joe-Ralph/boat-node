@@ -131,6 +131,15 @@ constexpr uint16_t LBT_BACKOFF_MAX_MS     = 400;
 constexpr uint32_t BLOCK_MS               = 30000;
 constexpr uint32_t LAND_WINDOW_MS         = 1500;
 constexpr uint32_t BEACON_AT_MS           = 300;    // into the window, so boats whose clocks run late are listening
+// Several Pis on land take turns, so that a boat two of them reach hears both. The first keeps the window above. The
+// others have one second each at the end of the block, taken from the boats' last slots: 29 s, 28 s and 27 s into it.
+// A Pi's turn is its address modulo LAND_TURNS. Boats keep out of the turns of the Pis they hear, and only of those.
+constexpr uint8_t  LAND_TURNS             = 4;
+constexpr uint32_t LAND_TURN_MS           = 1000;
+constexpr uint32_t TURN_BEACON_AT_MS      = 100;    // into such a turn: beacon, map or SOS answer, 850 ms in all
+constexpr uint8_t  GATEWAYS_KEPT          = 4;      // land Pis a boat keeps track of
+constexpr uint32_t TURN_KEPT_MS           = 10u * 60u * 1000u;   // a Pi not heard for this long: its turn is free for boats
+constexpr uint32_t CYCLE_KEPT_MS          = 5u * 60u * 1000u;    // of the Pis heard this lately the longest cycle holds
 constexpr uint32_t SLOT_MS                = 500;
 constexpr uint32_t SLOT_LEAD_MS           = 20;
 constexpr uint16_t SLOTS_PER_BLOCK        = (BLOCK_MS - LAND_WINDOW_MS) / SLOT_MS;   // 57

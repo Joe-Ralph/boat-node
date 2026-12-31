@@ -15,7 +15,8 @@
 // have arrived. A row is done after RELAY_MAX_COPIES, when land lists it in a
 // beacon, or when it is older than 15 min. Every 30 s land also says whose
 // locations of the last cycle it has: those are done too, and the ones it
-// lacks are wanted again, however often they were carried. That covers boats
+// lacks are wanted again, however often they were carried, unless another Pi
+// has said that it has them. That covers boats
 // near land as well: their rows wait here only in case land missed them. Done rows stay in the table, so
 // the same location heard again by another way isn't taken for a new one.
 
@@ -33,11 +34,11 @@ public:
   void on_overheard(uint16_t src, uint16_t seq);
 
   // Land listed (src, seq) in a beacon.
-  void on_gateway_ack(uint16_t src, uint16_t seq);
+  void on_gateway_ack(uint16_t src, uint16_t seq, uint16_t gw = ADDR_GATEWAY_MIN);
 
-  // Land said which boats' locations it has (bit src % HAVE_BITS) of the
+  // The Pi `gw` said which boats' locations it has (bit src % HAVE_BITS) of the
   // `blocks` seqs up to and including this one: one send cycle.
-  void on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[]);
+  void on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw = ADDR_GATEWAY_MIN);
 
   // Pick up to `max` rows for the next RELAY frame. They count as carried once
   // sent() says that the frame went out. Returns how many were written to out. With `own`, only rows that fit into
@@ -68,6 +69,7 @@ private:
     Location loc;
     uint32_t made_ms = 0;
     bool     missing = false;      // land said that it lacks this one
+    uint16_t landed_at = 0;        // the Pi that said it has it, 0 = none. That another Pi lacks it then means nothing
   };
   Row rows_[NEARBY_CACHE_SIZE];
   uint16_t own_src_ = 0;

@@ -85,7 +85,7 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
     case PKT_BEACON: handle_beacon(f, len, snr_db, now_ms); break;
     case PKT_HAVE:
       if (!cycle_code_of(f.hdr.flags) || cycle_code_of(f.hdr.flags) > CYCLE_CODE_MAX) break;
-      relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have);
+      relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have, f.hdr.src);
       if (seq_seeded_ && (uint16_t)(f.hdr.seq - loc_seq_) < cycle_blocks(cycle_code_of(f.hdr.flags)) && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
       break;
     case PKT_POS:    note_boat(f, len, snr_db, now_ms); handle_location(f, now_ms); break;
@@ -172,17 +172,17 @@ void BoatNode::handle_beacon(const Frame& f, size_t len, float snr_db, uint32_t 
     const AckRef& a = f.acks[i];
     if (a.src == cfg_.src) (i < f.n_direct ? direct_self : relayed_self) = true;
     else {
-      relays_.on_gateway_ack(a.src, a.seq);
+      relays_.on_gateway_ack(a.src, a.seq, f.hdr.src);
       map_.heard(a.src % cycle_slots(cycle_), a.src, now_ms);
     }
   }
-  link_.on_beacon(now_ms, snr_db, f.hdr.hops == 0, direct_self, relayed_self);
 
   // A cycle length in the flags also says that this land keeps to the slot clock.
-  const uint8_t code = cycle_code_of(f.hdr.flags);
+  const uint8_t code = cycle_code_of(f.hdr.flags) <= CYCLE_CODE_MAX ? cycle_code_of(f.hdr.flags) : 0;
+  link_.on_beacon(now_ms, f.hdr.src, snr_db, f.hdr.hops == 0, direct_self, relayed_self, code);
   if (!code) return;
   if (f.hdr.ts) clock_.beacon(f.hdr.ts, len, now_ms);
-  set_cycle(code, true, now_ms);
+  set_cycle(link_.cycle(now_ms), true, now_ms);
 }
 
 void BoatNode::handle_location(const Frame& f, uint32_t now_ms) {
@@ -298,8 +298,16 @@ bool BoatNode::near_caller(uint16_t src) const {
 // ---------------------------------------------------------------------------
 // Timers / transmit path
 // ---------------------------------------------------------------------------
+// Does a Pi on land that we hear send its beacon in this slot?
+bool BoatNode::lands_slot(uint16_t slot, uint32_t now_ms) const {
+  const uint8_t turn = slot_turn(slot);
+  return turn && link_.turn_heard(turn, now_ms);
+}
+
 // Our own slot in this cycle or the next, whichever is still to come.
 void BoatNode::plan_own_slot(uint32_t now_ms) {
+  if (lands_slot(slot_, now_ms)) move_slot(now_ms);
+
   // We should have heard something back by now: perhaps a boat we can't hear uses our slot.
   // Where land comes in well, only being heard by land itself counts, not that a neighbour carried us.
   uint32_t at;
@@ -325,7 +333,7 @@ bool BoatNode::plan_free_slot(uint32_t now_ms, uint32_t within_ms) {
   int64_t found_at = 0;
   for (uint16_t i = 0; i < count; ++i) {
     const uint16_t s = (from + i * 37u) % count;           // 37 has no factor in common with 114, 228, 456
-    if (s == slot_ || !map_.free(s, now_ms, cycle_) || (found_at && !map_.never(s))) continue;
+    if (s == slot_ || lands_slot(s, now_ms) || !map_.free(s, now_ms, cycle_) || (found_at && !map_.never(s))) continue;
     int64_t at = utc - utc % cyc + slot_start_ms(s);
     if (at <= utc) at += cyc;
     if (at - utc > (int64_t)within_ms) continue;
@@ -346,7 +354,7 @@ void BoatNode::move_slot(uint32_t now_ms) {
   const uint16_t count = cycle_slots(cycle_), from = (uint16_t)rand_range(0, count - 1);
   for (uint16_t i = 0; i < count; ++i) {
     const uint16_t s = (from + i * 37u) % count;
-    if (s == slot_ || !map_.free(s, now_ms, cycle_)) continue;
+    if (s == slot_ || lands_slot(s, now_ms) || !map_.free(s, now_ms, cycle_)) continue;
     slot_ = s;
     if (!next_extra_) next_slot_utc_ = 0;
     stats_.slot_moves++;

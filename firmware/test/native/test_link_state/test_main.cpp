@@ -3,8 +3,10 @@
 
 static const float GOOD = 0.0f, WEAK = -11.0f;
 
-static void beacon(LinkState& l, uint32_t t, float snr, bool direct_self = false, bool relayed_self = false) {
-  l.on_beacon(t, snr, true, direct_self, relayed_self);
+static const uint16_t PI_A = 0xFFF0, PI_B = 0xFFF1;
+
+static void beacon(LinkState& l, uint32_t t, float snr, bool direct_self = false, bool relayed_self = false, uint16_t pi = PI_A) {
+  l.on_beacon(t, pi, snr, true, direct_self, relayed_self);
 }
 
 void test_starts_isolated() {
@@ -72,6 +74,58 @@ void test_relay_receipt_expires_after_five_minutes() {
   TEST_ASSERT_EQUAL((int)LinkPhase::ISOLATED, (int)l.phase(1000 + RELAY_RECEIPT_WINDOW_MS + 1));
 }
 
+// Two Pis on land: each is judged by itself.
+void test_a_far_pi_does_not_spoil_a_near_one() {
+  LinkState l;
+  for (int i = 0; i < 6; ++i) {
+    beacon(l, i * 30000, 5.0f, i == 0);
+    beacon(l, i * 30000 + 29000, WEAK, false, false, PI_B);
+  }
+  TEST_ASSERT_TRUE(l.in_range(180000));
+  TEST_ASSERT_TRUE(l.strong(180000));
+}
+
+void test_heard_by_one_pi_and_hearing_another_is_not_in_range() {
+  LinkState l;
+  beacon(l, 1000, WEAK, true, false, PI_A);       // A hears us, we hardly hear it
+  beacon(l, 2000, GOOD, false, false, PI_B);      // we hear B well, it has not heard us
+  TEST_ASSERT_TRUE(l.beacon_ok(2000));
+  TEST_ASSERT_FALSE(l.in_range(2000));
+  beacon(l, 32000, GOOD, true, false, PI_B);
+  TEST_ASSERT_TRUE(l.in_range(32000));
+}
+
+void test_goes_by_the_longest_cycle_of_the_pis_it_hears() {
+  LinkState l;
+  l.on_beacon(0, PI_A, GOOD, true, false, false, 4);
+  l.on_beacon(1000, PI_B, GOOD, true, false, false, 2);
+  TEST_ASSERT_EQUAL(4, l.cycle(1000));
+  l.on_beacon(30000, PI_B, GOOD, true, false, false, 0);     // names none: what it said before holds
+  TEST_ASSERT_EQUAL(4, l.cycle(CYCLE_KEPT_MS));
+  TEST_ASSERT_EQUAL(2, l.cycle(CYCLE_KEPT_MS + 1));          // A is out of reach by now
+  l.on_beacon(CYCLE_KEPT_MS, PI_B, GOOD, true, false, false, 1);
+  TEST_ASSERT_EQUAL(1, l.cycle(CYCLE_KEPT_MS + 1));
+}
+
+void test_a_pi_not_heard_for_ten_minutes_loses_its_turn() {
+  LinkState l;
+  beacon(l, 0, WEAK, false, false, PI_B);
+  TEST_ASSERT_TRUE(l.turn_heard(1, TURN_KEPT_MS));
+  TEST_ASSERT_FALSE(l.turn_heard(0, TURN_KEPT_MS));
+  TEST_ASSERT_FALSE(l.turn_heard(1, TURN_KEPT_MS + 1));
+}
+
+// A boat that sails past many Pis forgets the one it heard longest ago, never the one it is in range of.
+void test_more_pis_than_a_boat_keeps_track_of() {
+  LinkState l;
+  beacon(l, 0, GOOD, true, false, PI_A);
+  for (uint16_t i = 1; i < 12; ++i) {
+    beacon(l, i * 1000, WEAK, false, false, PI_A + i);
+    TEST_ASSERT_TRUE(l.in_range(i * 1000));
+    TEST_ASSERT_TRUE(l.turn_heard(i % LAND_TURNS, i * 1000));
+  }
+}
+
 int main(int, char**) {
   UNITY_BEGIN();
   RUN_TEST(test_starts_isolated);
@@ -83,6 +137,11 @@ int main(int, char**) {
   RUN_TEST(test_little_margin_is_in_range_but_not_strong);
   RUN_TEST(test_relayed_listing_is_receipt_not_in_range);
   RUN_TEST(test_relay_receipt_expires_after_five_minutes);
+  RUN_TEST(test_a_far_pi_does_not_spoil_a_near_one);
+  RUN_TEST(test_heard_by_one_pi_and_hearing_another_is_not_in_range);
+  RUN_TEST(test_goes_by_the_longest_cycle_of_the_pis_it_hears);
+  RUN_TEST(test_a_pi_not_heard_for_ten_minutes_loses_its_turn);
+  RUN_TEST(test_more_pis_than_a_boat_keeps_track_of);
   return UNITY_END();
 }
 
