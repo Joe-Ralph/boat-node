@@ -22,6 +22,10 @@
 #define DEFAULT_JOURNEY_ACTIVE 0
 #endif
 
+#ifndef BOATNODE_FW_VERSION
+#define BOATNODE_FW_VERSION "3.0.0-dev"
+#endif
+
 namespace {
 
 constexpr uint32_t WDT_TIMEOUT_S     = 15;
@@ -218,6 +222,8 @@ void notifyBle(uint32_t now) {
 // ---------------------------------------------------------------------------
 // USB provisioning (needs the board on a cable, so physical access).
 //   ID?                          -> "ID <mesh id>"
+//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.."
+//                                   (the admin console's "Read board over USB")
 //   PROVISION <id> <32 hex>      -> stores id + secret, replies "OK", restarts
 // tools/provision_boat.py drives this and registers the same values in Supabase.
 // The secret is never printed.
@@ -232,6 +238,15 @@ int hexNibble(char c) {
 void handleUsbLine(const char* line) {
   if (strcmp(line, "ID?") == 0) {
     Serial.printf("ID %u\n", (unsigned)node.src());
+    return;
+  }
+  if (strcmp(line, "STATUS?") == 0) {
+    const uint32_t now = millis();
+    const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
+    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d\n",
+                  (unsigned)node.src(), BOATNODE_FW_VERSION, prefs.isKey("mesh_src_id") ? 1 : 0,
+                  fix ? 1 : 0, (unsigned)gps.satellites.value(), (int)readBatteryPct(),
+                  linkText(now), node.journey() ? 1 : 0);
     return;
   }
   unsigned id = 0;
@@ -276,13 +291,15 @@ void pumpRadio(uint32_t now) {
     node.on_rx(buf, len, snr, now);
 
   if ((int32_t)(now - nextTxTryMs) < 0) return;
-  const size_t len = node.peek_tx(buf);
-  if (!len) return;
+  const size_t len = node.peek_tx(buf, now);
+  if (!len) { lbtTries = 0; return; }
+  static uint8_t lastHead[10];                       // type to time: another frame than last time counts its own tries
+  if (memcmp(lastHead, buf + 2, sizeof lastHead) != 0) { memcpy(lastHead, buf + 2, sizeof lastHead); lbtTries = 0; }
 
-  // Listen before talk; after LBT_MAX_TRIES busy checks, send anyway.
-  if (lbtTries < LBT_MAX_TRIES && !radio.channel_free()) {
-    ++lbtTries;
-    nextTxTryMs = now + random(LBT_BACKOFF_MIN_MS, LBT_BACKOFF_MAX_MS + 1);
+  // Listen before talk. How long to insist depends on the frame: see BoatNode.
+  if (!node.tx_anyway(lbtTries) && !radio.channel_free()) {
+    if (lbtTries < 255) ++lbtTries;
+    nextTxTryMs = now + node.tx_backoff_ms();
     return;
   }
   lbtTries = 0;
@@ -312,7 +329,12 @@ void setup() {
   analogReadResolution(12);
 
   node.begin(cfg, millis());
-  node.set_journey(DEFAULT_JOURNEY_ACTIVE);
+  // A crash, a watchdog reset or a dip in the supply at sea must not end the
+  // tracking. Switching the board on does: a journey starts in the app.
+  const bool restarted = esp_reset_reason() != ESP_RST_POWERON;
+  const bool journey = DEFAULT_JOURNEY_ACTIVE || (restarted && prefs.getBool("journey", false));
+  if (!journey) prefs.putBool("journey", false);
+  node.set_journey(journey);
   node.set_battery(readBatteryPct());
 
   startBle();
@@ -321,14 +343,19 @@ void setup() {
   esp_task_wdt_init(WDT_TIMEOUT_S, true);
   esp_task_wdt_add(nullptr);
 
-  Serial.printf("[boat] v3 mesh id %u, journey %s\n", cfg.src, DEFAULT_JOURNEY_ACTIVE ? "on" : "off");
+  Serial.printf("[boat] v3 mesh id %u, journey %s\n", cfg.src, journey ? "on" : "off");
 }
 
 void loop() {
   const uint32_t now = millis();
   esp_task_wdt_reset();
 
-  if (pendingJourney >= 0) { node.set_journey(pendingJourney == 1); pendingJourney = -1; }
+  if (pendingJourney >= 0) {
+    const bool on = pendingJourney == 1;
+    pendingJourney = -1;
+    node.set_journey(on);
+    prefs.putBool("journey", on);
+  }
 
   pumpGps(now);
   pollButton(now);

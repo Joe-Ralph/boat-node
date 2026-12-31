@@ -26,6 +26,7 @@ bool LoraRadio::begin() {
     return false;
   }
   radio.setCRC(true);
+  radio.setCurrentLimit(120);          // RadioLib leaves it at 60 mA, and 17 dBm takes about 87
   radio.setDio0Action(on_dio0, RISING);
   rearm();
   return true;
@@ -44,6 +45,8 @@ size_t LoraRadio::receive(uint8_t* buf, size_t max, float* snr_db, float* rssi_d
 }
 
 bool LoraRadio::channel_free() {
+  // A packet is coming in: the channel is busy, and a scan would leave RX and lose it.
+  if (radio.getModemStatus() & 0x03) return false;       // signal detected / synchronized
   const int16_t st = radio.scanChannel();
   rearm();
   return st == RADIOLIB_CHANNEL_FREE;

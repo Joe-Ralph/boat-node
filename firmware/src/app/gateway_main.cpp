@@ -32,6 +32,7 @@ const char* typeName(uint8_t t) {
   switch (t) {
     case PKT_POS: return "pos"; case PKT_RELAY: return "relay"; case PKT_SOS: return "sos";
     case PKT_ACK: return "ack"; case PKT_CANCEL: return "cancel"; case PKT_BEACON: return "beacon";
+    case PKT_HAVE: return "have"; case PKT_PACK: return "pack";
   }
   return "?";
 }
@@ -40,10 +41,10 @@ void printFrame(const Frame& f, const uint8_t* raw, size_t len, float snr, void*
   Serial.printf("{\"type\":\"%s\",\"src\":%u,\"seq\":%u,\"hops\":%u,\"flags\":%u,\"ts\":%lu,\"snr\":%.1f",
                 typeName(f.hdr.type), f.hdr.src, f.hdr.seq, f.hdr.hops, f.hdr.flags,
                 (unsigned long)f.hdr.ts, snr);
-  if (f.hdr.type == PKT_POS || f.hdr.type == PKT_RELAY || f.hdr.type == PKT_SOS)
+  if (f.hdr.type == PKT_POS || f.hdr.type == PKT_RELAY || f.hdr.type == PKT_PACK || f.hdr.type == PKT_SOS)
     Serial.printf(",\"lat\":%.7f,\"lon\":%.7f,\"batt\":%u",
                   f.loc.lat1e7 / 1e7, f.loc.lon1e7 / 1e7, f.loc.batt_pc);
-  if (f.hdr.type == PKT_RELAY) {
+  if (f.hdr.type == PKT_RELAY || f.hdr.type == PKT_PACK) {
     Serial.print(",\"carried\":[");
     for (uint8_t i = 0; i < f.n_entries; ++i) {
       const RelayEntry& e = f.entries[i];
@@ -85,7 +86,7 @@ void loop() {
   esp_task_wdt_reset();
 
   while (gpsSerial.available()) gps.encode(gpsSerial.read());
-  if (gps.date.isUpdated() && gps.date.isValid() && gps.time.isValid() && gps.date.year() >= 2024)
+  if (gps.date.isUpdated() && gps.time.isUpdated() && gps.date.isValid() && gps.time.isValid() && gps.date.year() >= 2024)
     gw.set_unix_time(daysFromCivil(gps.date.year(), gps.date.month(), gps.date.day()) * 86400u +
                      gps.time.hour() * 3600u + gps.time.minute() * 60u + gps.time.second(), now);
 

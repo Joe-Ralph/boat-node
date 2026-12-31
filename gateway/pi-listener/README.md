@@ -13,11 +13,24 @@ boats ))) SX1302 HAT -- lora_pkt_fwd --UDP 127.0.0.1:1700--> boatnode_gw --HTTPS
 What it does
 - Passes every boat frame (location, relay bundle, SOS, cancel) to the backend.
   If the internet drops, frames wait in a spool file and go when it's back.
-- Every 30 s sends the beacon: the gateway's time, plus which locations it heard
-  directly and which arrived carried by another boat. Boats use this to decide
-  whether they're in range.
-- Sends land's signed answer to an SOS as soon as the backend returns it.
+- At the start of every 30 s of GPS time sends the beacon: the time, how often the
+  fleet should send, and 8 of the boats it hears directly, in turn. Boats use this
+  to decide whether they're in range. Right after it, a map of whose locations of
+  the last send cycle have arrived, so that boats carry again only what is missing.
+- With other Pis on the coast, sends both in a second of its own, set by its number (see
+  "Another village's Pi").
+- Sends land's signed answer to an SOS as soon as the backend returns it, again
+  after 4.5 s, and once more in its next 30 s window.
+- Turns the short bundles boats send into relay frames, so the backend sees nothing new.
+- Goes by the boats' GPS time if this computer's clock is more than 0.1 s off.
+  Run NTP or chrony all the same: until boats are heard, its own clock is all it has.
 - Holds no boat secrets: the backend checks and signs SOS frames.
+- Signs in with a key of its own, and takes its number from the console if one was chosen there (needs schema v13).
+- Reports to the admin console (needs schema v12): its version, counters, upload
+  backlog and errors, its radio settings, and packets it heard but dropped (wrong
+  frequency or spreading factor, failed CRC, not a v3 frame), with what they were
+  on. These ride on every upload; with no traffic it sends an empty heartbeat
+  every 60 s, so the console can tell a quiet sea from a dead gateway.
 
 Needs only Python 3.9+ (standard library).
 
@@ -50,13 +63,51 @@ Needs only Python 3.9+ (standard library).
    sudo mkdir -p /opt/boatnode-gateway
    sudo cp -r boatnode_gw /opt/boatnode-gateway/
    sudo cp deploy/boatnode-gateway.env.example /etc/boatnode-gateway.env
-   sudo chmod 600 /etc/boatnode-gateway.env      # then fill in URL + token
+   sudo chmod 600 /etc/boatnode-gateway.env      # then fill in URL, id, key and number
    sudo cp deploy/boatnode-gateway.service /etc/systemd/system/
    sudo systemctl daemon-reload
    sudo systemctl enable --now boatnode-gateway
    sudo systemctl restart lora_pkt_fwd             # or however you start the forwarder
    journalctl -u boatnode-gateway -f               # one line per frame heard
    ```
+
+## Another village's Pi
+
+Needs schema v13 and the mesh-ingest that goes with it (`supabase/functions/mesh-ingest/README.md`).
+
+1. **In the console:** Gateways, Add a gateway. Fill in its name, village and position. It proposes the number whose turn on the
+   radio is used farthest away. Save, and it makes a key and shows three lines, once.
+2. **On the Pi:** do "Install on the Pi" above, and put those three lines into `/etc/boatnode-gateway.env` in
+   place of the ones there:
+
+   ```
+   BOATNODE_GATEWAY_ID=kovalam-1
+   BOATNODE_GATEWAY_TOKEN=bng_...
+   BOATNODE_GATEWAY_SRC=0xFFF1
+   ```
+
+3. **Its clock:** `timedatectl` must say "System clock synchronized: yes". Pis that take turns must agree on the time to about 0.1 s.
+4. `sudo systemctl restart boatnode-gateway`. It shows as up in the console within a minute.
+
+Several Pis in one village work the same way: each has its own id, number and key.
+
+**Before you use a number whose turn isn't the first** (any but 0xFFF0, 0xFFF4, 0xFFF8, 0xFFFC), give every boat the
+firmware from this branch: `docs/boatnode-v3-slots.md`, part 12, says why.
+
+**A new number later:** choose it in the console. The Pi takes it with its next report and keeps it in
+`/var/lib/boatnode-gateway/number.json`. Changing `BOATNODE_GATEWAY_SRC` on the Pi afterwards wins over that file until the
+console gives it the number again.
+
+## A Pi that already runs, from the shared key to its own
+
+Nothing is cut off on the way: the shared key goes on working until you turn it off.
+
+1. Update the listener: copy `boatnode_gw` again (step 3 of the install) and restart. The console shows version 0.4.0.
+2. In the console, set the Pi's village and position, then press Make its key, and put the lines on the Pi as above. Restart.
+3. The console now says it signs in with its own key. From then on the shared key no longer works for that Pi's id.
+4. When every Pi has its own, turn the shared key off at the bottom of Gateways. It names any Pi that would be cut off.
+
+A Pi that is stolen: Cancel its key. The others go on. If the internet was down, what the Pi kept waits in its spool until it is let in.
 
 ## Bench check before the sea
 
