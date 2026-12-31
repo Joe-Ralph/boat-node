@@ -22,6 +22,10 @@
 #define DEFAULT_JOURNEY_ACTIVE 0
 #endif
 
+#ifndef BOATNODE_FW_VERSION
+#define BOATNODE_FW_VERSION "3.0.0-dev"
+#endif
+
 namespace {
 
 constexpr uint32_t WDT_TIMEOUT_S     = 15;
@@ -218,6 +222,8 @@ void notifyBle(uint32_t now) {
 // ---------------------------------------------------------------------------
 // USB provisioning (needs the board on a cable, so physical access).
 //   ID?                          -> "ID <mesh id>"
+//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.."
+//                                   (the admin console's "Read board over USB")
 //   PROVISION <id> <32 hex>      -> stores id + secret, replies "OK", restarts
 // tools/provision_boat.py drives this and registers the same values in Supabase.
 // The secret is never printed.
@@ -232,6 +238,15 @@ int hexNibble(char c) {
 void handleUsbLine(const char* line) {
   if (strcmp(line, "ID?") == 0) {
     Serial.printf("ID %u\n", (unsigned)node.src());
+    return;
+  }
+  if (strcmp(line, "STATUS?") == 0) {
+    const uint32_t now = millis();
+    const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
+    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d\n",
+                  (unsigned)node.src(), BOATNODE_FW_VERSION, prefs.isKey("mesh_src_id") ? 1 : 0,
+                  fix ? 1 : 0, (unsigned)gps.satellites.value(), (int)readBatteryPct(),
+                  linkText(now), node.journey() ? 1 : 0);
     return;
   }
   unsigned id = 0;

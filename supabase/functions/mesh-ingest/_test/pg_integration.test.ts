@@ -40,6 +40,11 @@ const pgDb: Db = {
   },
   async cancelSos(src, seq) { return Number(call("mesh_cancel_sos", { p_src: src, p_cancel_seq: seq })); },
   async gatewaySeen(id, src, n) { call("mesh_gateway_seen", { p_id: id, p_src: src, p_frames: n }); },
+  // v12
+  async logFrames(rows) { call("mesh_log_frames", { p_frames: JSON.stringify(rows) }); },
+  async gatewayHeartbeat(id, src, n, stats) {
+    call("mesh_gateway_heartbeat", { p_id: id, p_src: src, p_frames: n, p_stats: stats ? JSON.stringify(stats) : null });
+  },
 };
 
 test("end to end against Postgres", { skip: !PSQL }, async () => {
@@ -52,4 +57,14 @@ test("end to end against Postgres", { skip: !PSQL }, async () => {
   assert.deepEqual(out.results[1].carried, ["ok", "unknown_boat"]);    // boat 102 known, 103 not
   assert.equal(out.tx.length, 1);
   assert.equal(q("select count(*) from public.boat_logs where via_mesh_src = 100 and source = 'mesh'"), "1");
+});
+
+test("v12: frame log and heartbeat land in Postgres", { skip: !PSQL }, async () => {
+  const now = 1766220030;
+  await handleBatch(pgDb, { gateway_id: "itest2", gateway_src: 0xfff1, stats: { version: "0.3.0", spool_pending: 4 },
+    frames: [{ raw: FIX.frames.relay_two, snr: 3, rssi: -99, rx_at: now }, { raw: "ba03", snr: -12 }] }, now, () => 5);
+  assert.equal(q("select string_agg(kind || ':' || coalesce(src::text, '-') || ':' || result, ',' order by id) from public.mesh_frames where gateway_id = 'itest2'"),
+    "relay:100:unknown_boat,carried:102:duplicate,carried:103:unknown_boat,bad:-:bad_frame:bad size");
+  assert.equal(q("select count(*) from public.mesh_frames where gateway_id = 'itest2' and boat_id is not null"), "1");
+  assert.equal(q("select spool_pending || '/' || listener_version from public.mesh_gateways where id = 'itest2'"), "4/0.3.0");
 });

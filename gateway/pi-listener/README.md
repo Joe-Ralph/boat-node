@@ -23,6 +23,11 @@ What it does
 - Goes by the boats' GPS time if this computer's clock is more than 0.1 s off.
   Run NTP or chrony all the same: until boats are heard, its own clock is all it has.
 - Holds no boat secrets: the backend checks and signs SOS frames.
+- Reports to the admin console (needs schema v12): its version, counters, upload
+  backlog and errors, its radio settings, and packets it heard but dropped (wrong
+  frequency or spreading factor, failed CRC, not a v3 frame), with what they were
+  on. These ride on every upload; with no traffic it sends an empty heartbeat
+  every 60 s, so the console can tell a quiet sea from a dead gateway.
 
 Needs only Python 3.9+ (standard library).
 
