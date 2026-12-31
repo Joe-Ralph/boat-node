@@ -457,6 +457,12 @@ void BoatNode::location_timer(uint32_t now_ms) {
   }
 }
 
+uint32_t BoatNode::next_location_in(uint32_t now_ms) const {
+  if (!clock_.ok() || next_slot_utc_ == 0) return 0;
+  const int64_t d = next_slot_utc_ + SLOT_LEAD_MS - clock_.utc(now_ms);
+  return d <= 0 ? 0 : (uint32_t)d;
+}
+
 // Counts up with time (one per 30 s), so a boat that restarts goes on from
 // where it was instead of from 1, which others would take for old news.
 uint16_t BoatNode::next_loc_seq(uint32_t now_ms) {

@@ -431,6 +431,33 @@ void test_slots_never_overlap() {
   }
 }
 
+// The GPS receiver is woken by it: right before each send it has to say "now", and 20 s before nearly every one "in 20 s".
+void test_a_boat_knows_when_it_sends_next() {
+  Sim& s = *sim;
+  s.setup(8);
+  TEST_ASSERT_EQUAL(0, s.boats[0].next_location_in(0));      // no clock yet
+  s.gps_boats = 8;
+  for (int i = 0; i < 4; ++i) s.both(i, GW, true);
+  for (int i = 0; i < 8; ++i) for (int j = 0; j < 8; ++j) if (i != j) s.link[i][j] = true;
+  s.run_s(5 * 60);
+  s.sent_locations.clear();
+  std::vector<uint32_t> in[8];                               // what each said, every 10 ms
+  const uint32_t from = s.t;
+  while (s.t < from + 30 * 60 * 1000) {
+    for (int i = 0; i < 8; ++i) in[i].push_back(s.boats[i].next_location_in(s.t));
+    s.step();
+  }
+  int early = 0, all = 0;
+  for (const auto& x : s.sent_locations) {
+    const size_t k = (x.at - from) / 10;
+    TEST_ASSERT_TRUE(in[x.from][k] <= 20);
+    if (k < 2000) continue;
+    ++all;
+    if (in[x.from][k - 2000] >= 19980 && in[x.from][k - 2000] <= 20020) ++early;
+  }
+  TEST_ASSERT_TRUE(all > 8 * 28 && early * 100 >= all * 95);
+}
+
 // Four Pis in reach of the same boats: each sends in its own turn, and the boats' slots keep clear of all of them.
 // Two boats' ids put them on the last slots of the block, which three of the Pis use: they move.
 void test_four_pis_take_turns() {
@@ -893,6 +920,7 @@ int main(int, char**) {
   RUN_TEST(test_two_carriers_share_the_work);
   RUN_TEST(test_airtime_budget_eight_boats);
   RUN_TEST(test_slots_never_overlap);
+  RUN_TEST(test_a_boat_knows_when_it_sends_next);
   RUN_TEST(test_four_pis_take_turns);
   RUN_TEST(test_with_one_pi_boats_keep_the_last_slots);
   RUN_TEST(test_time_from_a_pi_with_a_later_turn);

@@ -18,3 +18,9 @@ Watch the gateway's USB serial: one JSON line per frame heard.
 | V-11 | Connect a phone to one boat | only that box flashes white for 5 s |
 | V-12 | Take a boat out at noon, and into a dark room | one, two and three flashes can be counted at arm's length |
 | V-13 | Run a cell down to the end | note the voltage at which green, then blue, can't be seen any more; then what the light does |
+| V-14 | Meter in the battery lead of one boat, 5 min after its first GPS fix, no phone near | about 60 to 80 mA on average, not over 100; it changes as the GPS sleeps and wakes |
+| V-15 | `STATUS?` every few seconds for 15 min on a boat with a clear sky, for **each kind of GPS module you buy** | `gps=` goes from `on` to `asleep` and back. `wont-sleep`: the module doesn't do as told, it works but costs about 20 mA |
+| V-16 | The same boat: press the button briefly while `gps=asleep` | `gps=on` at once |
+| V-17 | Note `fix=` and `sats=` over an hour under a clear sky | a position at every send. Often late: raise `GPS_AHEAD_MS` |
+| V-18 | Phone app, ten tries from 5 m | the box is found and connects every time, a second or two later than before |
+| V-19 | Hold the button 3 s while `gps=asleep` | SOS answered as before; the position on land is where the boat is |

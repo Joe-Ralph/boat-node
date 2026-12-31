@@ -80,15 +80,13 @@ Light only, from the maker's figures: 12 mA for a colour at full, 0.6 mA always,
 | SOS calling | 2.4 mA | 2.4 mAh an hour | 1.9 mA |
 | SOS answered | 3.4 mA | 3.4 mAh, once | 1.6 mA for 5 min |
 
-The whole board uses about 19,000 mAh a week today and about 8,900 with the planned savings. A flash as bright as it goes costs no more
+The whole board uses about 8,600 mAh a week ([boatnode-battery.md](boatnode-battery.md)). A flash as bright as it goes costs no more
 than a longer dim one, and up to about 50 ms the eye sees them alike.
 
-**With the savings** (chip waits, GPS sleeps, Bluetooth calls out once a second; a trial, in no branch) every code looks the same. The whole boat
-program ran a trip of an hour and a half both ways: no journey, tracked, no GPS, out of reach, SOS, answered. Two things come a little later:
-orange after a lost GPS fix (6 minutes, not 5), because a fix then counts for 60 s, and a phone's white, because it takes a second or two longer
-to connect.
-The chip asks `StatusLight::next_change_in()` how long it may sleep. If it sleeps deeply between flashes, waking adds about 0.04 mA for each flash
-of a round (estimate).
+**With the chip, GPS and Bluetooth resting** ([boatnode-battery.md](boatnode-battery.md)) every code looks the same. A trial of it ran
+trips both ways: no journey, tracked, no GPS, out of reach, SOS, answered. A phone's white comes a second or two later, because it takes that
+much longer to connect. If a later board lets the chip sleep deeply, `StatusLight::next_change_in()` tells it for how long; waking then adds
+about 0.04 mA for each flash of a round (estimate).
 
 What is left is the 0.6 mA that the part draws when dark. A plain LED or a switch in its supply would save 100 mAh a week on the next board.
 
