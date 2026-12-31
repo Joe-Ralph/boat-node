@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import io
 import json
 import os
 import socket
@@ -437,6 +438,67 @@ class UplinkTests(unittest.TestCase):
             self.assertEqual(u.pending(), 0)
 
 
+class OfflineTests(unittest.TestCase):
+    """Boats tell their crew that land has their position. A Pi without internet has it for itself only."""
+    def service(self, answers):
+        def post(req, timeout=None):
+            if not answers["up"]:
+                raise urllib.error.URLError("no route")
+            return io.BytesIO(b'{"results":[],"tx":[]}')
+        self.now = 1766220060.6
+        tmp = tempfile.mkdtemp()
+        cfg = Config({"BOATNODE_BACKEND_URL": "http://b.invalid", "BOATNODE_SPOOL": tmp + "/spool"})
+        svc = Service(cfg, uplink=Uplink(cfg.backend_url, "t", "g", cfg.gateway_src, cfg.spool, opener=post),
+                      clock=lambda: self.now, wall=lambda: self.now)
+        svc.on_frame(F["pos_relay_req"], 5.0, -80.0)
+        return svc
+
+    def beacons(self, svc):
+        """The next block's beacon and map: does either say that this Pi is on its own?"""
+        svc.tx_queue.clear()
+        self.now += 30
+        svc.tick()
+        frames = [p.decode(f) for f in svc.tx_queue]
+        self.assertEqual([f.type for f in frames], [p.BEACON, p.HAVE])
+        self.assertEqual({p.cycle_code(f.flags) for f in frames}, {svc.logic.cycle})     # the cycle is still in there
+        said = {bool(f.flags & p.FLAG_LAND_OFFLINE) for f in frames}
+        self.assertEqual(len(said), 1)
+        return said.pop()
+
+    def test_says_so_until_the_first_upload(self):
+        up = {"up": False}
+        svc = self.service(up)
+        svc.uplink.flush(self.now)
+        self.assertTrue(self.beacons(svc))
+        up["up"] = True
+        svc.uplink.flush(self.now + 60)
+        self.assertFalse(self.beacons(svc))
+
+    def test_says_so_after_two_minutes_without_internet_and_takes_it_back(self):
+        up = {"up": True}
+        svc = self.service(up)
+        svc.uplink.flush(self.now)
+        self.assertFalse(self.beacons(svc))
+        up["up"] = False
+        said = []
+        for _ in range(8):
+            svc.on_frame(F["pos_relay_req"], 5.0, -80.0)
+            svc.uplink.enqueue(F["pos_relay_req"], 5.0, -80.0, self.now)
+            svc.uplink.flush(self.now)
+            said.append(self.beacons(svc))
+        self.assertEqual(said, [False] * 3 + [True] * 5)
+        up["up"] = True
+        svc.uplink.backoff_until = 0
+        svc.uplink.flush(self.now)
+        self.assertEqual(svc.uplink.pending(), 0)              # what waited has gone up
+        self.assertFalse(self.beacons(svc))
+
+    def test_a_quiet_sea_is_not_offline(self):
+        svc = self.service({"up": True})
+        svc.uplink.flush(self.now)
+        self.assertFalse(svc.uplink.offline(self.now + 3600))
+
+
 class SpoolTests(unittest.TestCase):
     def test_half_a_line_does_not_hold_up_what_comes_after(self):
         posts = []
@@ -546,7 +608,7 @@ class ConsoleStatsTests(unittest.TestCase):
         self.assertEqual(st["rx_bad"], 1)
         self.assertEqual(st["rx_bad_reasons"], {"not a v3 BoatNode frame": 1})
         self.assertEqual(st["config"]["datr"], "SF9BW125")
-        self.assertEqual(st["version"], "0.4.0")
+        self.assertEqual(st["version"], "0.5.0")
 
     def test_heartbeat_when_idle_and_stats_in_every_post(self):
         posts = []

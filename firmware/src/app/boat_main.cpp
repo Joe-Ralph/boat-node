@@ -41,13 +41,16 @@ constexpr uint32_t GPS_FIX_MAX_AGE_MS = 10000;
 
 LoraRadio      radio;
 BoatNode       node;
+StatusLight    light;
 TinyGPSPlus    gps;
 HardwareSerial gpsSerial(1);
 Preferences    prefs;
 
 BLECharacteristic* dataChar = nullptr;
 volatile bool bleConnected = false;
+volatile bool phoneCame = false;        // set from the BLE task, shown in loop()
 volatile int  pendingJourney = -1;      // set from the BLE task, applied in loop()
+bool supplyDipped = false;              // this start came after a brownout
 
 uint16_t savedSosSeq = 0;
 uint8_t  lbtTries = 0;
@@ -60,7 +63,8 @@ void loadIdentity(BoatConfig& cfg) {
   prefs.begin("boat_cfg", false);
 
   uint32_t src = prefs.getUInt("mesh_src_id", 0);
-  if (src == 0 || src > ADDR_BOAT_MAX) {
+  cfg.registered = src != 0 && src <= ADDR_BOAT_MAX;
+  if (!cfg.registered) {
     // Not provisioned by the app yet: derive a stable id from the chip MAC.
     const uint64_t mac = ESP.getEfuseMac();          // bytes 0..5, byte 5 = last
     src = (uint32_t)((mac >> 32) & 0xFFFF) % ADDR_BOAT_MAX;
@@ -70,6 +74,7 @@ void loadIdentity(BoatConfig& cfg) {
 
 #if BENCH_SHARED_KEY
   memcpy(cfg.key, "BoatNodeBenchKey", 16);     // bench only: matches bench_gateway
+  cfg.registered = true;
 #else
   if (prefs.getBytes("hmac_secret", cfg.key, 16) != 16) {
     for (int i = 0; i < 16; i += 4) { const uint32_t r = esp_random(); memcpy(cfg.key + i, &r, 4); }
@@ -149,20 +154,18 @@ void pollButton(uint32_t now) {
 }
 
 // ---------------------------------------------------------------------------
-// Status light (WS2812B)
+// Status light (WS2812B). The codes: node/status_light.h, docs/boatnode-light.md
 // ---------------------------------------------------------------------------
-void showLed(uint32_t now) {
-  uint8_t r = 0, g = 0, b = 0;
-  switch (node.led(now)) {
-    case LedPattern::SOS_ACTIVE: if ((now / 150) % 2) r = 80; break;               // red fast
-    case LedPattern::SOS_ACKED:  g = (uint8_t)(10 + 50 * ((now / 40) % 25) / 24); break;  // green pulse
-    case LedPattern::IN_RANGE:   g = 25; break;                                    // green
-    case LedPattern::RELAYED:    if ((now / 500) % 2) b = 40; break;               // blue blink
-    case LedPattern::ISOLATED:   r = 40; g = 18; break;                            // amber
-  }
-  static uint32_t last = 0;
-  const uint32_t key = (uint32_t)r << 16 | g << 8 | b;
-  if (key != last) { neopixelWrite(PIN_LED, r, g, b); last = key; }
+void writeLight(Rgb c) {
+  static Rgb last;                                   // it keeps its colour by itself
+  if (c != last) { neopixelWrite(PIN_LED, c.r, c.g, c.b); last = c; }
+}
+
+void showLight(uint32_t now) {
+  if (phoneCame) { phoneCame = false; light.phone(now); }
+  // The v1 board can't measure its battery. All it notices is a supply too weak to carry a send: the restart after it.
+  if (supplyDipped && now >= LIGHT_BROWNOUT_MS) supplyDipped = false;
+  writeLight(light.show(node.light(now), node.battery_low() || supplyDipped, now));
 }
 
 const char* linkText(uint32_t now) {
@@ -180,7 +183,7 @@ const char* linkText(uint32_t now) {
 // TODO(phase 1b): crew/owner auth (ble/auth) before allowing SOS over BLE.
 // ---------------------------------------------------------------------------
 class ServerCB : public BLEServerCallbacks {
-  void onConnect(BLEServer*) override { bleConnected = true; }
+  void onConnect(BLEServer*) override { bleConnected = true; phoneCame = true; }
   void onDisconnect(BLEServer* s) override { bleConnected = false; s->startAdvertising(); }
 };
 
@@ -222,7 +225,7 @@ void notifyBle(uint32_t now) {
 // ---------------------------------------------------------------------------
 // USB provisioning (needs the board on a cable, so physical access).
 //   ID?                          -> "ID <mesh id>"
-//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.."
+//   STATUS?                      -> "STATUS id=.. fw=.. provisioned=.. fix=.. sats=.. bat=.. link=.. journey=.. light=.."
 //                                   (the admin console's "Read board over USB")
 //   PROVISION <id> <32 hex>      -> stores id + secret, replies "OK", restarts
 // tools/provision_boat.py drives this and registers the same values in Supabase.
@@ -243,10 +246,10 @@ void handleUsbLine(const char* line) {
   if (strcmp(line, "STATUS?") == 0) {
     const uint32_t now = millis();
     const bool fix = gps.location.isValid() && gps.location.age() < GPS_FIX_MAX_AGE_MS;
-    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d\n",
+    Serial.printf("STATUS id=%u fw=%s provisioned=%d fix=%d sats=%u bat=%d link=%s journey=%d light=%s\n",
                   (unsigned)node.src(), BOATNODE_FW_VERSION, prefs.isKey("mesh_src_id") ? 1 : 0,
                   fix ? 1 : 0, (unsigned)gps.satellites.value(), (int)readBatteryPct(),
-                  linkText(now), node.journey() ? 1 : 0);
+                  linkText(now), node.journey() ? 1 : 0, light_name(node.light(now)));
     return;
   }
   unsigned id = 0;
@@ -303,6 +306,8 @@ void pumpRadio(uint32_t now) {
     return;
   }
   lbtTries = 0;
+  light.pause();
+  writeLight(Rgb{});          // a flash would last as long as the send
   radio.send(buf, len);       // a failed send is dropped; locations repeat anyway
   node.tx_done();
 }
@@ -312,7 +317,8 @@ void pumpRadio(uint32_t now) {
 void setup() {
   Serial.begin(115200);
   pinMode(PIN_BUTTON, INPUT_PULLUP);
-  neopixelWrite(PIN_LED, 20, 20, 20);
+  writeLight(Rgb{20, 20, 20});                       // white and steady: starting
+  supplyDipped = esp_reset_reason() == ESP_RST_BROWNOUT;
 
   BoatConfig cfg;
   loadIdentity(cfg);
@@ -320,7 +326,8 @@ void setup() {
   bool ok = false;
   for (int i = 0; i < 3 && !ok; ++i) { ok = radio.begin(); if (!ok) delay(500); }
   if (!ok) {
-    for (int i = 0; i < 3; ++i) { neopixelWrite(PIN_LED, 80, 0, 0); delay(200); neopixelWrite(PIN_LED, 0, 0, 0); delay(200); }
+    // Slow red, again after each restart: the box is broken. An SOS is red too, but fast.
+    for (int i = 0; i < 3; ++i) { writeLight(Rgb{120, 0, 0}); delay(1000); writeLight(Rgb{}); delay(1000); }
     ESP.restart();                                   // the radio is the whole point
   }
 
@@ -366,6 +373,6 @@ void loop() {
 
   node.tick(now);
   pumpRadio(now);
-  showLed(now);
+  showLight(now);
   notifyBle(now);
 }

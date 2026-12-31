@@ -11,6 +11,8 @@
 #include "mesh/slots.h"
 #include "mesh/sos_state.h"
 #include "mesh/tx_queue.h"
+#include "node/position_proof.h"
+#include "node/status_light.h"
 
 // The whole boat-side protocol, hardware-free so it runs in host tests.
 // The Arduino glue (app/boat_main.cpp) feeds it radio frames, GPS, battery,
@@ -21,14 +23,7 @@ struct BoatConfig {
   uint8_t  key[16] = {};               // per-boat secret for SOS / ACK / CANCEL
   uint32_t pos_jitter_ms   = POS_JITTER_S * 1000;   // while there is no clock to take a slot from
   uint16_t last_sos_seq    = 0;        // from NVS so SOS seqs never repeat after reboot
-};
-
-enum class LedPattern : uint8_t {
-  SOS_ACTIVE,      // red fast
-  SOS_ACKED,       // green pulse
-  IN_RANGE,        // green
-  RELAYED,         // blue blink
-  ISOLATED,        // amber
+  bool     registered      = true;     // false: an id of its own making, so land can't tell whose boat it is
 };
 
 struct NodeStats {
@@ -48,7 +43,7 @@ public:
   // From GPS, as soon as a sentence with a new second has been read: the slots hang on it.
   void set_unix_time(uint32_t unix_s, uint32_t now_ms);
   void set_battery(uint8_t pct);                           // BATT_UNKNOWN if no sensor
-  void set_journey(bool active) { journey_ = active; }     // own location only sent when true
+  void set_journey(bool active);                           // own location only sent when true
   bool journey() const { return journey_; }
   void trigger_sos(uint8_t reason, uint16_t user_id, uint32_t now_ms);
   void cancel_sos(uint32_t now_ms);
@@ -67,7 +62,8 @@ public:
   uint32_t tx_backoff_ms();
 
   LinkPhase  link(uint32_t now_ms) const { return link_.phase(now_ms); }
-  LedPattern led(uint32_t now_ms) const;
+  LightCode  light(uint32_t now_ms) const;                 // see status_light.h and docs/boatnode-light.md
+  bool       battery_low() const { return batt_low_; }     // for the light; false without a sensor
   SosPhase   sos_phase() const { return sos_.phase(); }
   uint16_t   sos_seq() const { return sos_.seq(); }
   uint8_t    relay_backlog() const { return relays_.size(); }
@@ -86,6 +82,7 @@ private:
   RepeatQueue repeats_;
   SosState    sos_;
   TxQueue     txq_;
+  PositionProof proof_;                // who has our position
   NodeStats   stats_;
 
   Location loc_;
@@ -133,6 +130,9 @@ private:
   bool     time_from_gps_ = false;
   uint8_t  sos_frame_[SOS_LEN] = {};   // our last new call
   SosPhase last_sos_phase_ = SosPhase::IDLE;
+  bool     answered_light_ = false;    // land has our call: the light says so for SOS_ANSWER_LIGHT_MS
+  uint32_t answered_light_ms_ = 0;
+  bool     batt_low_ = false;
   uint32_t rng_ = 1;
 
   uint32_t rand_range(uint32_t lo, uint32_t hi);

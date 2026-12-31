@@ -34,6 +34,7 @@ public:
 
   void on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_ms);
   void tick(uint32_t now_ms);
+  void set_offline(bool offline) { offline_ = offline; }   // what it hears goes no further: boats are told
 
   size_t peek_tx(uint8_t* out) const { return txq_.peek(out); }
   void   tx_done() { txq_.pop(); }
@@ -74,6 +75,7 @@ private:
   uint8_t   again_[ACK_LEN] = {};     // the last SOS answer, to send once more
   uint32_t  again_ms_ = 0;
   bool      again_due_ = false;
+  bool      offline_ = false;
   uint32_t  sos_acked_ = 0, sos_bad_sig_ = 0;
 
   uint32_t unix_now(uint32_t now_ms) const;

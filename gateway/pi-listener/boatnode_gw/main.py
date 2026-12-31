@@ -21,7 +21,7 @@ from .logic import GatewayLogic
 from .uplink import Uplink
 
 log = logging.getLogger("boatnode_gw")
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 DROPS_KEPT = 24
 
 
@@ -218,6 +218,7 @@ class Service:
         if self.uplink.assigned not in (None, self.logic.gw_src):
             self.take_number(self.uplink.assigned)
         now, utc = self.clock(), self.wall() + self.clock_shift
+        self.logic.offline = self.uplink.offline(self.wall())
         # A turn at the end of the block is short: no beacon is made that would then come too late to be sent.
         ready = self.logic.turn == 0 or (not self.tx_queue and now >= self.next_tx_at)
         if ready and self.logic.beacon_due(utc):
