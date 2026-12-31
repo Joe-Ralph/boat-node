@@ -12,8 +12,7 @@
 --   * The same location from two Pis at the same moment is stored once.
 --   * The next free mesh id comes from the numbers that fit the radio's 30 s plan.
 --
---   * Nobody can make themselves super admin any more. (Until now a signed-in user could, by changing their own
---     profile, and super admins make the keys.)
+--   * Only a super admin or the SQL editor can appoint a super admin.
 --
 -- Apply this first, then deploy mesh-ingest, then the console. The other way round works too.
 -- Revert: backend/migration_reverts/revert_schema-v13.sql
@@ -439,8 +438,7 @@ end $$;
 -- 4. Who may be super admin
 -------------------------------------------------------------------------------
 
--- "Users can update own profile" (v1) lets everyone change every column of their own row, the role included. The app needs
--- that for a boat owner's or a village's role, but super admin was never one to pick for oneself.
+-- Only a super admin or the SQL editor (no signed-in user) can appoint one.
 create or replace function public.guard_super_admin()
 returns trigger language plpgsql security definer set search_path = public as $$
 begin

@@ -29,8 +29,6 @@ Gateways, Edit, or its village admins don't see it.
 | Settings | Frame log retention (14 days to start), online and offline thresholds, gateway down threshold, SOS sound. Super admin only. |
 
 Village admins (`land_admin`) see and change only their own village's boats, and see only its gateways and packets; the database enforces it.
-**The app lets any user pick the Land Admin role on their own profile**, and with it a village. Whoever does that can sign in here for that
-village. Nobody can make themselves super admin (schema v13).
 Only `land_admin` and `super_admin` accounts can sign in.
 
 ## Needs
