@@ -1,4 +1,4 @@
-// Shapes the console works with. They mirror schema v13's console functions
+// Shapes the console works with. They mirror schema v14's console functions
 // (admin_fleet, admin_sos_feed, ...) and the mesh_frames / mesh_gateways tables.
 
 export type Role = 'land_admin' | 'super_admin';
@@ -15,6 +15,8 @@ export interface Me {
 
 export interface Village { id: string; name: string; district: string }
 export interface Person { id: string; display_name: string | null; email: string | null; role: string | null; village_id: string | null }
+/** Someone who may sign in to the console. The address is the one they sign in with. */
+export interface Admin { id: string; display_name: string | null; email: string | null; role: Role; village_id: string | null; village_name: string | null }
 
 export interface FleetBoat {
   id: string;
@@ -175,6 +177,8 @@ export interface SosEvent {
   ack_status: number | null;    // 0 received, 1 help sent, 2 resolved, 3 false alarm
   acked_at: string | null;
   acked_by_name: string | null;
+  /** When the boat made the call, if it knew the time (schema v15). A Pi without internet can bring it much later. */
+  sent_at?: string | null;
 }
 
 export interface Settings {
@@ -235,4 +239,4 @@ export interface FrameQuery {
   limit?: number;
 }
 
-export type Topic = 'frames' | 'fleet' | 'gateways' | 'sos' | 'settings';
+export type Topic = 'frames' | 'fleet' | 'gateways' | 'sos' | 'settings' | 'people';

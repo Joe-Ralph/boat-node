@@ -13,6 +13,13 @@ export function makeDb(): Db {
     if (error) throw error;
     return data as T;
   };
+  // v15 takes the time a call was sent. PGRST202: it isn't applied yet, then without it.
+  const withTime = async <T>(fn: string, args: Record<string, unknown>, sentAt: Date | null): Promise<T> => {
+    const { data, error } = await sb.rpc(fn, { ...args, p_sent_at: sentAt?.toISOString() ?? null });
+    if (error?.code === "PGRST202") return rpc<T>(fn, args);
+    if (error) throw error;
+    return data as T;
+  };
   return {
     async boatSecret(src) {
       const h = await rpc<string | null>("mesh_boat_secret", { p_src: src });
@@ -23,11 +30,11 @@ export function makeDb(): Db {
       p_speed: r.speed, p_heading: r.heading, p_ts_device: r.tsDevice?.toISOString() ?? null,
       p_hops: r.hops, p_via_src: r.viaSrc, p_gateway: r.gateway, p_snr: r.snr,
     }),
-    ingestSos: (r) => rpc("mesh_ingest_sos", {
+    ingestSos: (r) => withTime("mesh_ingest_sos", {
       p_src: r.src, p_seq: r.seq, p_lat: r.lat, p_lon: r.lon, p_battery: r.battery, p_reason: r.reason,
       p_trigger_short_id: r.triggerShortId, p_hops: r.hops, p_gateway: r.gateway,
-    }),
-    cancelSos: (src, seq) => rpc<number>("mesh_cancel_sos", { p_src: src, p_cancel_seq: seq }),
+    }, r.sentAt),
+    cancelSos: (src, seq, sentAt) => withTime<number>("mesh_cancel_sos", { p_src: src, p_cancel_seq: seq }, sentAt),
     async gatewaySeen(id, src, frames) {
       await rpc("mesh_gateway_seen", { p_id: id, p_src: src, p_frames: frames });
     },

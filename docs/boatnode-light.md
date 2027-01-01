@@ -37,7 +37,7 @@ Now the boat keeps the numbers of its last 16 positions (`PositionProof`). One c
 
 - **It ends by itself.** Proof counts from when the position was made and lasts 5 minutes; 10 in fleets of more than 162 boats, where each
   sends every 2 minutes or less often. Ending the journey ends it at once.
-- **A Pi without internet doesn't count.** Such a Pi hears a boat, but nobody on land sees it. After 2 minutes without the backend the listener
+- **A Pi without internet doesn't count.** Such a Pi hears a boat, but nobody on land sees it. After 10 seconds without the backend the listener
   (0.5.0) sets bit 0x10 in its beacon and map. Older boats ignore the bit. A Pi with an older listener never sets it.
 - **A board that isn't registered is never tracked.** Its number means nothing to land.
 - **The map only counts while its bit can be nobody else's.** It has 232 bits. With a mesh id of 232 or more about, only the beacon's list counts.

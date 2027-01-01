@@ -1,4 +1,4 @@
-// Optional: runs mesh-ingest against a real Postgres with migrations v1..v13
+// Optional: runs mesh-ingest against a real Postgres with migrations v1..v13 and v15
 // applied, calling the same SQL functions (by the same parameter names) that
 // _lib/db.ts calls through supabase-js. Skipped unless MESH_PSQL is set, e.g.
 //   MESH_PSQL="psql -h /tmp/pg -p 54329 -U postgres -d sb" node --test _test/pg_integration.test.ts
@@ -36,10 +36,10 @@ const pgDb: Db = {
   async ingestSos(r) {
     return JSON.parse(call("mesh_ingest_sos", {
       p_src: r.src, p_seq: r.seq, p_lat: r.lat, p_lon: r.lon, p_battery: r.battery, p_reason: r.reason,
-      p_trigger_short_id: r.triggerShortId, p_hops: r.hops, p_gateway: r.gateway,
+      p_trigger_short_id: r.triggerShortId, p_hops: r.hops, p_gateway: r.gateway, p_sent_at: r.sentAt?.toISOString() ?? null,
     }));
   },
-  async cancelSos(src, seq) { return Number(call("mesh_cancel_sos", { p_src: src, p_cancel_seq: seq })); },
+  async cancelSos(src, seq, sentAt) { return Number(call("mesh_cancel_sos", { p_src: src, p_cancel_seq: seq, p_sent_at: sentAt?.toISOString() ?? null })); },
   async gatewaySeen(id, src, n) { call("mesh_gateway_seen", { p_id: id, p_src: src, p_frames: n }); },
   // v12
   async logFrames(rows) { call("mesh_log_frames", { p_frames: JSON.stringify(rows) }); },
@@ -78,6 +78,7 @@ test("v13: a Pi moves from the shared key to its own; two Pis on one number both
     const who = await authorize(pgDb, token, shared, id);
     return who.ok ? handleBatch(pgDb, { gateway_id: id, gateway_src: 0xfff5, frames: names.map((n) => ({ raw: FIX.frames[n] })) }, now, who) : who.why;
   };
+  q("delete from public.mesh_sos_cancels");                                     // the first test cancelled this call
   const a = await post(shared, "pi-a", ["sos"]), b = await post(shared, "pi-b", ["sos_hop1"]);
   assert.ok(typeof a === "object" && typeof b === "object" && a.tx.length === 1);
   assert.deepEqual(a.tx, b.tx);

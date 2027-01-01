@@ -26,14 +26,14 @@ Gateways, Edit, or its village admins don't see it.
 | Live frames | Every frame land logged with land's result and reason. Filter by boat, kind, gateway, rejected only; pause; inspect. |
 | SOS | Active SOS with Help sent, Resolved and False alarm marks (who and when), an alarm sound and browser notifications, and the history. |
 | Map | Live positions coloured by state, gateways, dashed lines for carried positions, and history playback up to 31 days. |
-| Settings | Frame log retention (14 days to start), online and offline thresholds, gateway down threshold, SOS sound. Super admin only. |
+| Settings | Frame log retention (14 days to start), online and offline thresholds, gateway down threshold, SOS sound, and the admins: who they are, appoint one for a village by the address they sign in to the app with, move or remove one. Super admin only. |
 
 Village admins (`land_admin`) see and change only their own village's boats, and see only its gateways and packets; the database enforces it.
 Only `land_admin` and `super_admin` accounts can sign in.
 
 ## Needs
 
-- Schema v12 and v13 applied, in that order (`backend/migrations/`).
+- Schema v12, v13 and v14 applied, in that order (`backend/migrations/`). v14 may also go in first. With v15 an SOS shows when it was sent, if it came late.
 - mesh-ingest redeployed (it writes the frame log and gateway health, and knows the keys).
 - Pi listener 0.4.0 (takes its number from the console; 0.3.0 reports drops and health, and can use a key of its own too).
 - Firmware with `STATUS?` for the full USB read-out; older boards still answer `ID?` and can be provisioned.

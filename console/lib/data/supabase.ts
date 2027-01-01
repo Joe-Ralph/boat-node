@@ -1,10 +1,10 @@
-// Production source: Supabase, through schema v13's console functions and RLS.
+// Production source: Supabase, through schema v14's console functions and RLS.
 import { createBrowserClient } from '@supabase/ssr';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Source } from './source.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
 import { NO_VILLAGE } from '../village.ts';
-import type { FleetBoat, Gateway, MeshFrame, Settings, Topic, UnknownSource } from '../types.ts';
+import type { Admin, FleetBoat, Gateway, MeshFrame, Settings, Topic, UnknownSource } from '../types.ts';
 
 const SWITCHES = ['console_sos_sound', 'mesh_shared_key'];
 const SETTING_KEYS = Object.keys(DEFAULT_SETTINGS) as (keyof Settings)[];
@@ -79,6 +79,9 @@ export function supabaseSource(): Source {
       if (error) throw new Error(error.message);
       return data ?? [];
     },
+    admins: () => rpc<Admin[]>('admin_admins'),
+    async appointAdmin(email, villageId) { await rpc('admin_appoint_village_admin', { p_email: email, p_village: villageId }); changed('people'); },
+    async removeAdmin(id) { await rpc('admin_remove_village_admin', { p_user: id }); changed('people'); },
     async settings() {
       const { data, error } = await sb().from('app_settings').select('key,value').in('key', SETTING_KEYS);
       if (error) throw new Error(error.message);

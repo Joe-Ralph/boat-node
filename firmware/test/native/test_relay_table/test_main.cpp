@@ -166,6 +166,53 @@ void test_overheard_older_keeps_ours() {
   TEST_ASSERT_EQUAL(1, t.size());
 }
 
+// A Pi without internet keeps what it has to itself. Near it boats say it once more, after what it lacks too.
+void test_what_only_an_offline_pi_has_goes_out_once_more_and_last() {
+  RelayTable t;
+  RelayEntry e[6];
+  uint8_t has[HAVE_BYTES] = {};
+  has[0] = 1 << 5 | 1 << 6;
+  t.upsert(5, 100, at(1), 0, 0, RELAY_MAX_COPIES);        // from a boat in range: only in case
+  t.upsert(6, 100, at(1), 0);
+  t.upsert(7, 100, at(1), 0);
+  t.on_have(100, 1, has, 0xFFF1, true);
+  TEST_ASSERT_EQUAL(1, t.pending(1000));
+  TEST_ASSERT_EQUAL(3, t.pick(1000, e, 6));
+  TEST_ASSERT_EQUAL(7, e[0].src);
+  t.sent();
+  t.on_have(100, 1, has, 0xFFF1, true);                   // it says so every 30 s: once is enough
+  TEST_ASSERT_EQUAL(1, t.pick(31000, e, 6));
+  TEST_ASSERT_EQUAL(7, e[0].src);
+  t.sent();
+  t.upsert(5, 101, at(1), 32000, 0, RELAY_MAX_COPIES);
+  t.on_have(101, 1, has, 0xFFF0);                         // another Pi has it, and its internet works
+  t.on_have(101, 1, has, 0xFFF1, true);
+  TEST_ASSERT_EQUAL(1, t.pick(33000, e, 6));
+  TEST_ASSERT_EQUAL(7, e[0].src);
+}
+
+// Of a newer one only the number was overheard: our old position must not go out under it, even if land lacks it.
+void test_an_old_location_never_gets_a_new_number() {
+  RelayTable t;
+  RelayEntry e[6];
+  const uint8_t none[HAVE_BYTES] = {};
+  t.upsert(5, 100, at(1), 0);
+  t.on_gateway_ack(5, 99, 0xFFF1);
+  t.on_gateway_ack(5, 100, 0xFFF1);                       // that Pi has the old one: says nothing about the new one
+  t.pick(1000, e, 6);
+  t.on_overheard(5, 101);
+  t.sent();
+  t.on_have(101, 2, none);
+  TEST_ASSERT_EQUAL(0, t.pick(31000, e, 6));
+  t.upsert(5, 101, at(7), 32000, 8000);                   // now we have that one too
+  TEST_ASSERT_EQUAL(0, t.pick(33000, e, 6));              // it is being carried
+  t.on_have(101, 2, none);                                // but land lacks it
+  TEST_ASSERT_EQUAL(1, t.pick(34000, e, 6));
+  TEST_ASSERT_EQUAL(101, e[0].seq);
+  TEST_ASSERT_EQUAL_INT32(7, e[0].lat1e7);
+  TEST_ASSERT_EQUAL(2, e[0].age_4s);
+}
+
 void test_carried_twice_then_done() {
   RelayTable t;
   t.upsert(5, 1, at(1), 0);
@@ -238,6 +285,8 @@ int main(int, char**) {
   RUN_TEST(test_land_says_what_it_has);
   RUN_TEST(test_what_one_pi_has_another_need_not);
   RUN_TEST(test_overheard_older_keeps_ours);
+  RUN_TEST(test_an_old_location_never_gets_a_new_number);
+  RUN_TEST(test_what_only_an_offline_pi_has_goes_out_once_more_and_last);
   RUN_TEST(test_second_location_of_a_cycle_is_not_taken_for_the_first);
   RUN_TEST(test_carried_twice_then_done);
   RUN_TEST(test_stale_rows_expire);

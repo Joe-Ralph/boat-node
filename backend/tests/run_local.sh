@@ -3,7 +3,9 @@
 #   1. sql/v12_console.sql                (console functions, village limits, retention)
 #   2. v13 on top, sql/v13_gateways.sql   (Pis' keys and numbers, villages), and the same location from two Pis at once
 #   3. revert v13 (must leave exactly v12), revert v12, apply both again
-#   4. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
+#   4. v14 on top of v10 and of v13, sql/v14_village_admins.sql, and its revert
+#   5. v15, sql/v15_sos.sql, the same SOS from two Pis at the same moment, and its revert
+#   6. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
 # Run as a non-root user:  backend/tests/run_local.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -54,10 +56,43 @@ apply sb13 "$HERE/../migration_reverts/revert_schema-v12.sql"
 apply sb13 "$MIG/supabase_schema-v12.sql"; apply sb13 "$MIG/supabase_schema-v13.sql"
 echo "revert and re-apply ok"
 
+echo "== v14 with and without v11 to v13"
+"${PSQL[@]}" -d postgres -c "create database sb10" >/dev/null
+apply sb10 "$HERE/local_bootstrap.sql"
+for v in 1 2 3 4 5 6 7 8 9; do apply sb10 "$MIG/supabase_schema-v$v.sql"; done
+apply sb10 "$MIG/update_roles_temp.sql"; apply sb10 "$MIG/fix_rls_recursion.sql"; apply sb10 "$MIG/supabase_schema-v10.sql"
+for db in sb10 sb13; do
+  schema $db >"$DIR/before14.sql"
+  apply $db "$MIG/supabase_schema-v14.sql"; apply $db "$MIG/supabase_schema-v14.sql"
+  sql $db v14_village_admins.sql
+  apply $db "$HERE/../migration_reverts/revert_schema-v14.sql"
+  diff "$DIR/before14.sql" <(schema $db) || { echo "FAIL: the v14 revert leaves something in $db"; exit 1; }
+done
+apply sb10 "$MIG/supabase_schema-v14.sql"                     # first v14, then the others
+for v in 11 12 13; do apply sb10 "$MIG/supabase_schema-v$v.sql"; done
+echo "v14 revert, and v11 to v13 after it, ok"
+
+schema sb13 >"$DIR/before15.sql"
+apply sb13 "$MIG/supabase_schema-v15.sql"; apply sb13 "$MIG/supabase_schema-v15.sql"
+sql sb13 v15_sos.sql
+echo "== the same SOS from two Pis at the same moment"
+sos() { echo "select public.mesh_ingest_sos($3, $2, 8.1, 77.4, 60, 1, 0, 0, '$1', now())->>'status';"; }
+for gw in harbour-1 kovalam-1; do
+  for i in $(seq 300 499); do sos $gw $i 115; done >"$DIR/$gw.sql"
+  "${PSQL[@]}" -At -d sb13 -f "$DIR/$gw.sql" >"$DIR/$gw.out" 2>"$DIR/$gw.err" &
+done
+wait
+both="$(paste -d' ' "$DIR/harbour-1.out" "$DIR/kovalam-1.out" | grep -vc '^$')"
+cat "$DIR/harbour-1.err" "$DIR/kovalam-1.err" >&2
+[[ "$both" == 200 && ! -s "$DIR/harbour-1.err" && ! -s "$DIR/kovalam-1.err" ]] || { echo "FAIL: $both of 200"; exit 1; }
+apply sb13 "$HERE/../migration_reverts/revert_schema-v15.sql"
+diff "$DIR/before15.sql" <(schema sb13) || { echo "FAIL: the revert does not leave what was there"; exit 1; }
+echo "v15 ok"
+
 if command -v node >/dev/null; then
   echo "== mesh-ingest against Postgres"
   fresh_db sb_ingest
-  apply sb_ingest "$MIG/supabase_schema-v13.sql"
+  apply sb_ingest "$MIG/supabase_schema-v13.sql"; apply sb_ingest "$MIG/supabase_schema-v15.sql"
   apply sb_ingest "$HERE/fixtures/mesh_ingest_boats.sql"
   (cd "$ROOT/supabase/functions/mesh-ingest" &&
    MESH_PSQL="psql -h $DIR -p $PORT -U postgres -d sb_ingest" node --test _test/pg_integration.test.ts)

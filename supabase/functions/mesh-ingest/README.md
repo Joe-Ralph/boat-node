@@ -6,10 +6,10 @@ Receives what the land gateway heard and returns frames for it to send.
   hops, gateway and SNR are kept). A boat's own position is only stored when its
   journey flag is on.
 - SOS -> signature checked with the boat's secret (hops/ttl excluded, so relayed
-  copies verify), replay window 5 min, then `sos_signals` rows for the nearest
+  copies verify), not a recording (a Pi heard it at most 5 min after it was made; it may reach land up to a day later), then `sos_signals` rows for the nearest
   boats' owners and the village's land users/admins. The reply carries land's
   signed answer; a retry of the same SOS gets the answer again.
-- Cancel -> signature checked, the SOS rows marked `canceled`.
+- Cancel -> signature checked, the SOS rows marked `canceled`. It is remembered: another Pi can bring the call after it (schema v15).
 - Every frame (also rejected and undecodable ones, and each location carried in a
   relay frame) -> `mesh_frames`, with what land did with it, for the admin console
   (schema v12). A failure writing this log never loses the frame itself.
@@ -26,13 +26,14 @@ Receives what the land gateway heard and returns frames for it to send.
 psql "$DB_URL" -f backend/migrations/supabase_schema-v11.sql
 psql "$DB_URL" -f backend/migrations/supabase_schema-v12.sql
 psql "$DB_URL" -f backend/migrations/supabase_schema-v13.sql      # before the function; fine while Pis are running
+psql "$DB_URL" -f backend/migrations/supabase_schema-v15.sql      # without v14 too; without v15 the function still works as before it
 supabase secrets set MESH_GATEWAY_TOKEN=<the shared key; leave it as it is while a Pi still uses it>
 supabase functions deploy mesh-ingest --no-verify-jwt
 ```
 
 `--no-verify-jwt` because the gateway authenticates with the `x-gateway-token`
 header, not a user login.
-If v13 says it couldn't get a lock, nothing was changed: run it again. Boats need a mesh id + secret in `boats` first:
+If v13 or v15 says it couldn't get a lock, nothing was changed: run it again. Boats need a mesh id + secret in `boats` first:
 `firmware/tools/provision_boat.py`.
 
 ## Tests
@@ -40,5 +41,5 @@ If v13 says it couldn't get a lock, nothing was changed: run it again. Boats nee
 ```
 cd supabase/functions/mesh-ingest
 node --test _test/ingest.test.ts              # Node 22.18+, or: deno test --allow-read _test/
-backend/tests/run_local.sh                     # throwaway Postgres, v1..v13, SQL + this integration test
+backend/tests/run_local.sh                     # throwaway Postgres, v1..v15, SQL + this integration test
 ```

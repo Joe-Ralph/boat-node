@@ -12,13 +12,15 @@ boats ))) SX1302 HAT -- lora_pkt_fwd --UDP 127.0.0.1:1700--> boatnode_gw --HTTPS
 
 What it does
 - Passes every boat frame (location, relay bundle, SOS, cancel) to the backend.
-  If the internet drops, frames wait in a spool file and go when it's back.
+  If the internet drops, frames wait in a spool file and go when it's back: it tries at least once a minute.
+  An SOS or a cancel tries at once, then every 5 s, and goes before everything else that waits.
 - At the start of every 30 s of GPS time sends the beacon: the time, how often the
   fleet should send, and 8 of the boats it hears directly, in turn. Boats use this
   to decide whether they're in range. Right after it, a map of whose locations of
   the last send cycle have arrived, so that boats carry again only what is missing.
-- Says in both whether it reaches the backend. After 2 minutes without it the boats in range stop showing
-  "you're being tracked" (their light, `docs/boatnode-light.md`). What it hears meanwhile still goes up later.
+- Says in both whether it reaches the backend. While it doesn't, the boats in range say what it has once more, where their
+  frames have room, for another Pi to hear, and after 5 minutes stop showing "you're being tracked" (their light,
+  `docs/boatnode-light.md`). What it hears meanwhile still goes up later.
 - With other Pis on the coast, sends both in a second of its own, set by its number (see
   "Another village's Pi").
 - Sends land's signed answer to an SOS as soon as the backend returns it, again

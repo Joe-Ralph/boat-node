@@ -6,7 +6,7 @@ import type { Source } from './source.ts';
 import type { LineTransport } from '../serial.ts';
 import { DEFAULT_SETTINGS } from '../types.ts';
 import type {
-  BoatFields, FleetBoat, FrameKind, FrameQuery, Gateway, GatewayKey, LogPoint, MeshFrame, Person, Settings, SosEvent, Topic,
+  Admin, BoatFields, FleetBoat, FrameKind, FrameQuery, Gateway, GatewayKey, LogPoint, MeshFrame, Person, Settings, SosEvent, Topic,
   UnknownSource, Village,
 } from '../types.ts';
 import { FLAG, isRejected } from '../frames.ts';
@@ -80,12 +80,12 @@ export class DemoFleet {
     const now = start;
     this.boats = makeBoats(now);
     this.people = [
-      { id: JOE, display_name: 'Joe', email: null, role: 'super_admin', village_id: null },
-      { id: 'adm-1', display_name: 'K. Xavier', email: null, role: 'land_admin', village_id: V1 },
-      { id: 'adm-2', display_name: 'M. Anthony', email: null, role: 'land_admin', village_id: V2 },
+      { id: JOE, display_name: 'Joe', email: 'joe@example.com', role: 'super_admin', village_id: null },
+      { id: 'adm-1', display_name: 'K. Xavier', email: 'xavier@example.com', role: 'land_admin', village_id: V1 },
+      { id: 'adm-2', display_name: 'M. Anthony', email: 'anthony@example.com', role: 'land_admin', village_id: V2 },
       ...this.boats.filter((b) => b.mesh_src_id).map((b, i) => ({
         id: b.owner_id!, display_name: ['S. Arulraj', 'J. Michael', 'P. Raja', 'A. Peter', 'R. Selvam', 'T. Arokiam',
-          'V. Antony', 'M. Lourdes', 'C. Jesu', 'S. Dhas'][i % 10], email: null, role: 'owner', village_id: b.village_id ?? null,
+          'V. Antony', 'M. Lourdes', 'C. Jesu', 'S. Dhas'][i % 10], email: `owner${i + 1}@example.com`, role: 'owner', village_id: b.village_id ?? null,
       })),
     ];
     this.gateways = [
@@ -117,7 +117,7 @@ export class DemoFleet {
         created_at: iso(now - 4 * 60000), lat: k.lat, lon: k.lon, reason: 2, hops: 2, gateway_id: 'harbour-1',
         trigger_name: 'R. Selvam', receivers: 6, accepted: 2, status: 'active', ack_status: 0, acked_at: null, acked_by_name: null, rows: 6 },
       { event_key: `m:${this.boat(122)!.id}:12`, origin: 'mesh', boat_id: this.boat(122)!.id, boat_name: 'Jeeva', village_id: V2, mesh_seq: 12,
-        created_at: iso(now - 41 * 3600000), lat: 7.99, lon: 77.56, reason: 1, hops: 1, gateway_id: 'harbour-1', trigger_name: null,
+        created_at: iso(now - 41 * 3600000), sent_at: iso(now - 41 * 3600000 - 23 * 60000), lat: 7.99, lon: 77.56, reason: 1, hops: 1, gateway_id: 'harbour-1', trigger_name: null,
         receivers: 7, accepted: 3, status: 'resolved', ack_status: 2, acked_at: iso(now - 39.5 * 3600000), acked_by_name: 'Joe', rows: 7 },
       { event_key: `p:owner-118:${Math.floor((now - 3 * 86400000) / 1000)}`, origin: 'phone_direct', boat_id: this.boat(118)!.id, boat_name: 'Pearl Star',
         village_id: V1, mesh_seq: null, created_at: iso(now - 3 * 86400000), lat: 8.06, lon: 77.53, reason: null, hops: null,
@@ -311,6 +311,10 @@ const publicKeys = (fleet: DemoFleet): GatewayKey[] => fleet.keys.map((k) => { c
 
 const later = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(v), 60));
 
+const demoAdmins = (fleet: DemoFleet): Admin[] => fleet.people
+  .filter((p) => p.role === 'land_admin' || p.role === 'super_admin')
+  .map((p) => ({ ...p, role: p.role as Admin['role'], village_name: fleet.villages.find((v) => v.id === p.village_id)?.name ?? null }));
+
 export function demoSnapshot(fleet: DemoFleet, key: string): unknown {
   const [k, arg] = [key.split(':')[0], key.slice(key.indexOf(':') + 1)];
   const now = fleet.start;
@@ -322,6 +326,7 @@ export function demoSnapshot(fleet: DemoFleet, key: string): unknown {
     case 'gatewayKeys': return publicKeys(fleet);
     case 'villages': return fleet.villages;
     case 'people': return fleet.people;
+    case 'admins': return demoAdmins(fleet);
     case 'settings': return { ...fleet.settings };
     case 'me': return DEMO_ME;
     case 'frames': return fleet.frameRows(JSON.parse(arg || '{}'));
@@ -351,6 +356,21 @@ export function demoSource(fleet = demoFleet()): Source {
     },
     villages: () => later(fleet.villages),
     people: () => later(fleet.people),
+    admins: () => later(demoAdmins(fleet)),
+    async appointAdmin(email, villageId) {
+      const p = fleet.people.find((x) => x.email?.toLowerCase() === email.trim().toLowerCase());
+      if (!fleet.villages.some((v) => v.id === villageId)) throw new Error('pick_a_village');
+      if (!p) throw new Error('no_such_person');
+      if (p.role === 'super_admin') throw new Error('is_super_admin');
+      Object.assign(p, { role: 'land_admin', village_id: villageId });
+      fleet.notify('people');
+    },
+    async removeAdmin(id) {
+      const p = fleet.people.find((x) => x.id === id && x.role === 'land_admin');
+      if (!p) throw new Error('no_such_person');
+      p.role = 'land_user';
+      fleet.notify('people');
+    },
     settings: () => later({ ...fleet.settings }),
     async saveSettings(s) { Object.assign(fleet.settings, s); fleet.notify('settings'); },
     async saveBoat(id, f) {
