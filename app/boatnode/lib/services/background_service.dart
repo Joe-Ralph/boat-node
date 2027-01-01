@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ui';
 import 'package:flutter/material.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
@@ -6,13 +7,11 @@ import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:boatnode/services/log_service.dart';
 import 'package:boatnode/constants.dart';
+import 'package:boatnode/services/shared_session.dart';
+import 'package:boatnode/services/sos_alarm.dart';
 
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-
-import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
-import 'package:flutter_callkit_incoming/entities/entities.dart';
-import 'package:uuid/uuid.dart';
 
 @pragma('vm:entry-point')
 class BackgroundService {
@@ -76,18 +75,15 @@ class BackgroundService {
     // Only available for flutter 3.0.0 and later
     DartPluginRegistrant.ensureInitialized();
     try {
-      // Use fromEnvironment to allow build-time configuration, fallback to default if not provided
-      const supabaseUrl = String.fromEnvironment(
-        'SUPABASE_URL',
-        defaultValue: 'https://ltlftxaskaebqwptcbdq.supabase.co',
-      );
-      const supabaseAnonKey = String.fromEnvironment(
-        'SUPABASE_ANON_KEY',
-        defaultValue: 'sb_publishable_R9EBVNhFL2rQOAUV2ihJ3A_SaSaPqbz',
-      );
+      const supabaseUrl = Constants.supabaseUrl;
+      const supabaseAnonKey = Constants.supabaseAnonKey;
 
       if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
-        await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+        await Supabase.initialize(
+          url: supabaseUrl,
+          anonKey: supabaseAnonKey,
+          httpClient: SharedSessionClient(),
+        );
         LogService.i("Background Service v2: Supabase initialized");
       } else {
         LogService.e("Background Service v2: Supabase keys missing.");
@@ -117,113 +113,70 @@ class BackgroundService {
       LogService.i("Background Service v2: Refreshing Journey State...");
     });
 
-    // Flag to track if we are already listening
-    bool isListeningToSos = false;
+    final alarm = SosAlarm();
+    StreamSubscription<List<Map<String, dynamic>>>? sosCalls;
+    String? listeningFor;
     bool hasLoggedMissingUser = false;
-    // Track notified signal IDs to prevent duplicate calls
-    final Set<String> notifiedSignalIds = {};
+    bool settingUp = false;
+
+    Future<void> stopListening() async {
+      final calls = sosCalls;
+      sosCalls = null;
+      listeningFor = null;
+      await calls?.cancel();
+    }
 
     // --- SOS LISTENER SETUP FUNCTION ---
+    // Called again every 30 seconds: it starts, restarts after a fault, and follows who is signed in.
     Future<void> setupSosListener() async {
+      if (settingUp) return; // a slow connection can take longer than a round
+      settingUp = true;
       try {
         final prefs = await SharedPreferences.getInstance();
+        await prefs.reload(); // the app writes these from its own side
         final userId = prefs.getString('user_id_cache');
 
-        if (userId != null && !isListeningToSos) {
-          final supabase = Supabase.instance.client;
-          LogService.i(
-            "Background Service v2: Setting up SOS listener for user $userId",
-          );
-
-          if (isListeningToSos) return; // Double check
-
-          supabase.from('sos_signals').stream(primaryKey: ['id']).eq('receiver_id', userId).listen((
-            List<Map<String, dynamic>> data,
-          ) async {
-            LogService.i(
-              "Background Service v2: Stream Activity. Count: ${data.length}",
-            );
-
-            for (final signal in data) {
-              final signalId = signal['id'];
-              final status = signal['status'];
-
-              // Cleanup resolved/cancelled signals from history
-              if (status != 'pending') {
-                if (notifiedSignalIds.contains(signalId)) {
-                  notifiedSignalIds.remove(signalId);
-                  LogService.d(
-                    "Background Service: Cleared notified ID $signalId",
-                  );
-                }
-                continue;
-              }
-
-              LogService.d(
-                "Background Service v2: Signal $signalId Status: $status",
-              );
-
-              if (status == 'pending' &&
-                  !notifiedSignalIds.contains(signalId)) {
-                // Check if signal is too old (e.g. created more than 60 mins ago)
-                // We use a lenient window to account for time skew between device and server
-                final createdAtStr = signal['created_at'] as String?;
-                if (createdAtStr != null) {
-                  try {
-                    final createdAt = DateTime.parse(createdAtStr).toUtc();
-                    final now = DateTime.now().toUtc();
-                    final diff = now.difference(createdAt);
-
-                    LogService.d(
-                      "Background Service: Signal Check - Now: $now, Created: $createdAt, Diff: ${diff.inMinutes}m",
-                    );
-
-                    if (diff.inMinutes > 60) {
-                      LogService.i(
-                        "Background Service: Skipping old SOS (Age: ${diff.inMinutes}m) ID: $signalId",
-                      );
-                      // Mark as notified so we don't check again
-                      notifiedSignalIds.add(signalId);
-                      continue;
-                    }
-                  } catch (e) {
-                    LogService.e(
-                      "Background Service: Error parsing created_at",
-                      e,
-                    );
-                  }
-                }
-
-                LogService.i(
-                  "Background Service v2: PENDING SOS detected! ID: $signalId",
-                );
-                notifiedSignalIds.add(signalId);
-                // Await to ensure we don't skip or overlap too fast
-                await _showIncomingCall(signal);
-              } else if (status == 'pending' &&
-                  notifiedSignalIds.contains(signalId)) {
-                LogService.d(
-                  "Background Service: Skipping duplicate alert for $signalId",
-                );
-              }
-            }
-          });
-
-          isListeningToSos = true;
-          hasLoggedMissingUser = false;
-          LogService.i("Background Service v2: SOS Listener Connected.");
-        } else if (userId == null) {
+        if (userId == null) {
           if (!hasLoggedMissingUser) {
             LogService.d(
               "Background Service v2: No user_id_cache found yet. Waiting...",
             );
             hasLoggedMissingUser = true;
           }
+          if (listeningFor != null) await stopListening();
+          return;
         }
+        hasLoggedMissingUser = false;
+        if (userId == listeningFor) return;
+        await stopListening();
+
+        final supabase = Supabase.instance.client;
+        // This service may have started before the person signed in.
+        final stored = await SharedSessionClient.stored();
+        if (stored != null && supabase.auth.currentUser?.id != stored.user.id) {
+          await supabase.auth.recoverSession(jsonEncode(stored.toJson()));
+        }
+
+        LogService.i("Background Service v2: Setting up SOS listener");
+        listeningFor = userId;
+        sosCalls = supabase
+            .from('sos_signals')
+            .stream(primaryKey: ['id'])
+            .eq('receiver_id', userId)
+            .listen(
+              alarm.update,
+              // Without internet the first read fails and the stream ends. The loop below starts it again.
+              onError: (Object e) {
+                LogService.w("Background Service: SOS listener stopped", e);
+                unawaited(stopListening());
+              },
+              onDone: () => unawaited(stopListening()),
+            );
       } catch (e) {
         LogService.e("Background Service: Error setting up SOS listener", e);
-        // We will try again next loop
-        isListeningToSos = false;
+        await stopListening(); // the loop below tries again
+      } finally {
+        settingUp = false;
       }
     }
 
@@ -233,10 +186,8 @@ class BackgroundService {
     // Bring up the service loop for Location Updates AND Reconnection
     Timer.periodic(const Duration(seconds: 30), (timer) async {
       try {
-        // 1. Retry SOS Listener if needed
-        if (!isListeningToSos) {
-          await setupSosListener();
-        }
+        // 1. Start the SOS listener, or start it again if needed
+        await setupSosListener();
 
         final prefsLoop = await SharedPreferences.getInstance();
         final isJourneyActive = prefsLoop.getBool('is_journey_active') ?? false;
@@ -250,7 +201,7 @@ class BackgroundService {
             // Keep the notification updated
             if (service is AndroidServiceInstance) {
               String statusText = "Journey Active: Tracking";
-              if (!isListeningToSos) statusText += " (SOS DC)";
+              if (listeningFor == null) statusText += " (no SOS calls)";
 
               service.setForegroundNotificationInfo(
                 title: "BoatNode Active",
@@ -273,7 +224,9 @@ class BackgroundService {
           if (service is AndroidServiceInstance) {
             service.setForegroundNotificationInfo(
               title: "BoatNode Active",
-              content: "Monitoring SOS signals...",
+              content: listeningFor != null
+                  ? "Monitoring SOS signals..."
+                  : "Not connected. SOS calls can't ring now.",
             );
           }
         }
@@ -281,72 +234,5 @@ class BackgroundService {
         LogService.e("Background Service Loop Error", e);
       }
     });
-  }
-
-  static Future<void> _showIncomingCall(Map<String, dynamic> signal) async {
-    LogService.i(
-      "Background Service: Attempting to show CallKit for ${signal['id']}",
-    );
-
-    // Extract location from 'extra' jsonb column if it exists, or top level
-    Map<String, dynamic> extraData = {};
-    if (signal['extra'] != null) {
-      extraData = Map<String, dynamic>.from(signal['extra']);
-    } else {
-      // Fallback
-      extraData = {'lat': signal['lat'], 'long': signal['long']};
-    }
-
-    final params = CallKitParams(
-      id: signal['id'] ?? const Uuid().v4(),
-      nameCaller: 'SOS ALERT',
-      appName: 'BoatNode',
-      avatar: 'https://i.pravatar.cc/300', // Placeholder
-      handle: 'Someone nearby needs help!',
-      type: 0, // Audio Call
-      duration: 30000,
-      textAccept: 'View Location',
-      textDecline: 'Ignore',
-      missedCallNotification: const NotificationParams(
-        showNotification: true,
-        isShowCallback: true,
-        subtitle: 'Missed SOS Alert',
-        callbackText: 'Call back',
-      ),
-      extra: extraData, // Pass the correct extra data
-      headers: <String, dynamic>{'apiKey': 'Abc@123!', 'platform': 'flutter'},
-      android: const AndroidParams(
-        isCustomNotification: true,
-        isShowLogo: false,
-        ringtonePath: 'system_ringtone_default',
-        backgroundColor: '#D50000', // Red for SOS
-        backgroundUrl: 'assets/test.png',
-        actionColor: '#4CAF50',
-        incomingCallNotificationChannelName: "SOS Alerts",
-        missedCallNotificationChannelName: "Missed SOS",
-      ),
-      ios: const IOSParams(
-        iconName: 'CallKitLogo',
-        handleType: 'generic',
-        supportsVideo: true,
-        maximumCallGroups: 2,
-        maximumCallsPerCallGroup: 1,
-        audioSessionMode: 'default',
-        audioSessionActive: true,
-        audioSessionPreferredSampleRate: 44100.0,
-        audioSessionPreferredIOBufferDuration: 0.005,
-        supportsDTMF: true,
-        supportsHolding: true,
-        supportsGrouping: false,
-        supportsUngrouping: false,
-        ringtonePath: 'system_ringtone_default',
-      ),
-    );
-    try {
-      await FlutterCallkitIncoming.showCallkitIncoming(params);
-      LogService.i("Background Service: CallKit show command sent.");
-    } catch (e) {
-      LogService.e("Background Service: Failed to show CallKit", e);
-    }
   }
 }

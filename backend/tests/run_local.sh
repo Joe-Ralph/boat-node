@@ -5,7 +5,8 @@
 #   3. revert v13 (must leave exactly v12), revert v12, apply both again
 #   4. v14 on top of v10 and of v13, sql/v14_village_admins.sql, and its revert
 #   5. v15, sql/v15_sos.sql, the same SOS from two Pis at the same moment, and its revert
-#   6. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
+#   6. v16, sql/v16_cancel.sql, and its revert
+#   7. mesh-ingest against the real SQL   (needs node 22.18+; skipped without it)
 # Run as a non-root user:  backend/tests/run_local.sh
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
@@ -85,6 +86,11 @@ wait
 both="$(paste -d' ' "$DIR/harbour-1.out" "$DIR/kovalam-1.out" | grep -vc '^$')"
 cat "$DIR/harbour-1.err" "$DIR/kovalam-1.err" >&2
 [[ "$both" == 200 && ! -s "$DIR/harbour-1.err" && ! -s "$DIR/kovalam-1.err" ]] || { echo "FAIL: $both of 200"; exit 1; }
+schema sb13 >"$DIR/before16.sql"
+apply sb13 "$MIG/supabase_schema-v16.sql"; apply sb13 "$MIG/supabase_schema-v16.sql"
+sql sb13 v16_cancel.sql
+apply sb13 "$HERE/../migration_reverts/revert_schema-v16.sql"
+diff "$DIR/before16.sql" <(schema sb13) || { echo "FAIL: the v16 revert leaves something"; exit 1; }
 apply sb13 "$HERE/../migration_reverts/revert_schema-v15.sql"
 diff "$DIR/before15.sql" <(schema sb13) || { echo "FAIL: the revert does not leave what was there"; exit 1; }
 echo "v15 ok"

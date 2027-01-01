@@ -1,18 +1,15 @@
 import 'package:latlong2/latlong.dart';
 
 class GeofenceService {
-  // Approximate Maritime Boundary Line (IMBL) points for Tamil Nadu coast
-  // These are illustrative and should be replaced with accurate official coordinates.
-  // Starting from north of Chennai down to Kanyakumari, roughly following the IMBL.
-  static final List<LatLng> borderPoints = [
-    const LatLng(13.5000, 80.8000), // North of Chennai
-    const LatLng(13.0000, 80.6000), // Off Chennai
-    const LatLng(12.0000, 80.2000), // Off Pondicherry
-    const LatLng(10.5000, 79.9000), // Palk Strait North
-    const LatLng(9.5000, 79.5000), // Palk Bay
-    const LatLng(9.1000, 79.2000), // Gulf of Mannar
-    const LatLng(8.0000, 77.8000), // South of Kanyakumari
-  ];
+  /// The maritime boundary, point by point along the line. Empty until the official coordinates are in, and
+  /// while it is empty the app gives no border alarm and draws no line. The rough line that stood here ran past
+  /// harbours on the coast and missed most of the real boundary.
+  ///
+  /// Before putting points in: take them from the official source, name it here, and check the alarm at
+  /// Rameswaram harbour (no alarm) and at each point of the line (alarm).
+  static const List<LatLng> borderPoints = [];
+
+  static bool get hasBorder => borderPoints.length > 1;
 
   static const double alertThresholdMeters = 5000.0; // 5 km
 
@@ -21,6 +18,7 @@ class GeofenceService {
     LatLng point, {
     double threshold = alertThresholdMeters,
   }) {
+    if (!hasBorder) return false;
     final distance = getDistanceToBorder(point);
     return distance < threshold;
   }

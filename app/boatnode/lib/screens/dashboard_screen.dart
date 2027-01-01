@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:boatnode/models/boat.dart';
 import 'package:boatnode/screens/nearby_screen.dart';
 import 'package:boatnode/screens/sos_navigation_screen.dart';
@@ -14,6 +15,7 @@ import 'package:boatnode/services/backend_service.dart'; // Added for GPS sync
 import 'package:boatnode/services/map_service.dart';
 import 'package:boatnode/services/log_service.dart';
 import 'package:boatnode/services/geofence_service.dart';
+import 'package:boatnode/services/sos_service.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter/material.dart';
 import 'package:internet_connection_checker/internet_connection_checker.dart';
@@ -76,6 +78,9 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     _startStatusTimer();
     _setupCallKitListener();
+
+    // An SOS that was on when the app closed is still on.
+    SosService.instance.restore();
   }
 
   StreamSubscription<CallEvent?>? _callKitSubscription;
@@ -401,8 +406,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
     return Scaffold(
       body: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.all(16.0),
+        child: _FillOrScroll(
           child: Column(
             children: [
               if (_isNearBorder)
@@ -448,6 +452,10 @@ class _DashboardScreenState extends State<DashboardScreen> {
                     ],
                   ),
                 ),
+              ListenableBuilder(
+                listenable: SosService.instance,
+                builder: (context, _) => _buildSosBanner(),
+              ),
               _buildStatusCard(),
               const SizedBox(height: 20),
               Expanded(
@@ -486,6 +494,63 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  void _openRescue() => Navigator.push(
+    context,
+    MaterialPageRoute(builder: (_) => const RescueScreen()),
+  );
+
+  /// Shows while this phone's SOS is on, so that leaving the SOS screen doesn't hide it.
+  Widget _buildSosBanner() {
+    final sos = SosService.instance;
+    if (!sos.isOn) return const SizedBox.shrink();
+    final l = AppLocalizations.of(context)!;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Material(
+        color: sosColor(sos),
+        borderRadius: BorderRadius.circular(12),
+        child: InkWell(
+          onTap: _openRescue,
+          borderRadius: BorderRadius.circular(12),
+          child: Padding(
+            padding: const EdgeInsets.all(12),
+            child: Row(
+              children: [
+                Icon(sosIcon(sos), color: Colors.white, size: 32),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        sosTitle(l, sos),
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontWeight: FontWeight.bold,
+                          fontSize: 18,
+                        ),
+                      ),
+                      Text(
+                        sosDetail(l, sos),
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 14,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const Icon(Icons.chevron_right, color: Colors.white),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   Widget _buildRescueButton() {
     return Container(
       width: double.infinity,
@@ -497,10 +562,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       child: Material(
         color: Colors.transparent,
         child: InkWell(
-          onTap: () => Navigator.push(
-            context,
-            MaterialPageRoute(builder: (_) => const RescueScreen()),
-          ),
+          onTap: _openRescue,
           borderRadius: BorderRadius.circular(20),
           child: Padding(
             padding: const EdgeInsets.symmetric(vertical: 16.0),
@@ -1280,4 +1342,30 @@ class _DashboardScreenState extends State<DashboardScreen> {
     final localTime = time.toLocal();
     return "${localTime.hour.toString().padLeft(2, '0')}:${localTime.minute.toString().padLeft(2, '0')}";
   }
+}
+
+/// Fills the screen. While the SOS banner takes its room on a low screen or with large text, it scrolls instead.
+class _FillOrScroll extends StatelessWidget {
+  const _FillOrScroll({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: SosService.instance,
+    builder: (context, _) => LayoutBuilder(
+      builder: (context, box) {
+        final needed = SosService.instance.isOn
+            ? MediaQuery.textScalerOf(context).scale(760)
+            : 0.0;
+        return SingleChildScrollView(
+          padding: const EdgeInsets.all(16),
+          child: SizedBox(
+            height: math.max(box.maxHeight - 32, needed),
+            child: child,
+          ),
+        );
+      },
+    ),
+  );
 }

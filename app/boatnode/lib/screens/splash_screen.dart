@@ -2,8 +2,10 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart' hide User;
 import '../services/session_service.dart';
+import '../services/shared_session.dart';
 import '../services/auth_service.dart';
 import '../services/background_service.dart';
+import '../services/log_service.dart';
 import '../utils/ui_utils.dart';
 import '../constants.dart';
 import 'login_screen.dart';
@@ -45,7 +47,11 @@ class _SplashScreenState extends State<SplashScreen> {
       const supabaseAnonKey = Constants.supabaseAnonKey;
 
       if (supabaseUrl.isNotEmpty && supabaseAnonKey.isNotEmpty) {
-        await Supabase.initialize(url: supabaseUrl, anonKey: supabaseAnonKey);
+        await Supabase.initialize(
+          url: supabaseUrl,
+          anonKey: supabaseAnonKey,
+          httpClient: SharedSessionClient(),
+        );
       } else {
         if (mounted) {
           UiUtils.showSnackBar(
@@ -95,38 +101,27 @@ class _SplashScreenState extends State<SplashScreen> {
     await _checkSessionAndNavigate();
   }
 
+  /// Once signed in, a person stays signed in until they log out or the server ends it. No internet, or a
+  /// sign-in that is waiting to be renewed, is no reason to ask them to log in again.
   Future<void> _checkSessionAndNavigate() async {
-    final session = SessionService.currentSession;
-
-    if (session == null) {
+    if (!AuthService.isSignedIn) {
+      await SessionService.clearSession();
       _navigateToLogin();
       return;
     }
 
+    User? user;
     try {
-      final isValid = await AuthService.validateSession(session.token);
-      if (!isValid) {
-        await SessionService.clearSession();
-        _navigateToLogin();
-      } else {
-        // Fetch user profile to determine routing
-        final user = await AuthService.getCurrentUser();
-        if (user != null && user.role == null) {
-          _navigateToProfile(user);
-        } else {
-          _navigateToDashboard();
-        }
-      }
+      user = await AuthService.getCurrentUser().timeout(
+        const Duration(seconds: 10),
+      );
     } catch (e) {
-      await SessionService.clearSession();
-      if (mounted) {
-        UiUtils.showSnackBar(
-          context,
-          "Session validation failed: $e",
-          isError: true,
-        );
-      }
-      _navigateToLogin();
+      LogService.w('Splash: no profile for now', e);
+    }
+    if (user != null && user.role == null) {
+      _navigateToProfile(user);
+    } else {
+      _navigateToDashboard();
     }
   }
 

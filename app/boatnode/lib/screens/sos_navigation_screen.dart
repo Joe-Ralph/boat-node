@@ -6,6 +6,7 @@ import 'package:flutter_compass/flutter_compass.dart';
 import 'package:boatnode/theme/app_theme.dart';
 import 'package:boatnode/services/backend_service.dart';
 import 'package:boatnode/services/log_service.dart';
+import 'package:boatnode/services/sos_alarm.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:flutter_callkit_incoming/flutter_callkit_incoming.dart';
@@ -23,6 +24,7 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
   // Target
   late double _targetLat;
   late double _targetLong;
+  late bool _hasTarget;
 
   // Current State
   Position? _currentPosition;
@@ -112,7 +114,7 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
               LogService.i(
                 "SosNavigationScreen: Realtime update received. Status: $newStatus",
               );
-              if (newStatus == 'resolved' || newStatus == 'cancelled') {
+              if (SosAlarm.ended.contains(newStatus)) {
                 _handleSosResolved();
               }
             },
@@ -139,12 +141,10 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
             .eq('id', signalId)
             .maybeSingle();
 
-        if (response != null) {
-          final status = response['status'];
-          if (status == 'resolved' || status == 'cancelled') {
-            LogService.i("SosNavigationScreen: Polling detected SOS end.");
-            _handleSosResolved();
-          }
+        // A cancel from a phone takes the call away altogether.
+        if (response == null || SosAlarm.ended.contains(response['status'])) {
+          LogService.i("SosNavigationScreen: Polling detected SOS end.");
+          _handleSosResolved();
         }
       } catch (e) {
         LogService.e("SosNavigationScreen: Polling error", e);
@@ -180,18 +180,19 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
 
   void _parseTarget() {
     final extra = widget.targetSignal['extra'];
-    if (extra != null && extra['lat'] != null && extra['long'] != null) {
-      _targetLat = (extra['lat'] as num).toDouble();
-      _targetLong = (extra['long'] as num).toDouble();
-    } else {
-      _targetLat = 0;
-      _targetLong = 0;
-      LogService.e("SosNavigationScreen: Invalid target coordinates");
+    _targetLat = (extra?['lat'] as num?)?.toDouble() ?? 0;
+    _targetLong = (extra?['long'] as num?)?.toDouble() ?? 0;
+    // A box without a GPS fix, on a boat land has no position of, sends 0, 0.
+    _hasTarget = _targetLat != 0 || _targetLong != 0;
+    if (!_hasTarget) {
+      LogService.e("SosNavigationScreen: no position in this SOS");
     }
   }
 
   Future<void> _fetchMetadata() async {
-    final senderId = widget.targetSignal['sender_id'];
+    final senderId =
+        widget.targetSignal['extra']?['sender_id'] ??
+        widget.targetSignal['sender_id'];
     if (senderId != null) {
       final profile = await BackendService.getPublicProfile(senderId);
       final count = await BackendService.getSosBroadcastCount(senderId);
@@ -300,7 +301,7 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
   }
 
   void _updateNavigationCalculations() {
-    if (_currentPosition == null) return;
+    if (_currentPosition == null || !_hasTarget) return;
 
     // Calculate Distance
     _distanceToTarget = Geolocator.distanceBetween(
@@ -370,7 +371,15 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
     return diff * (math.pi / 180);
   }
 
+  /// Without both positions there is no way to point and no distance to give.
+  String? get _noWay => !_hasTarget
+      ? "This SOS came without a position."
+      : _currentPosition == null
+      ? "Finding where you are..."
+      : null;
+
   Color _getStatusColor() {
+    if (_noWay != null) return kRed600;
     if (_distanceToTarget < 20) return kGreen500;
     if (_distanceToTarget < 100) return Colors.orangeAccent;
     return kRed600;
@@ -386,7 +395,8 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
     }
 
     final color = _getStatusColor();
-    final isClose = _distanceToTarget < 10;
+    final noWay = _noWay;
+    final isClose = noWay == null && _distanceToTarget < 10;
 
     return Scaffold(
       backgroundColor: Colors.black,
@@ -430,7 +440,31 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
           // 2. Compass / Arrow Area
           Expanded(
             child: Center(
-              child: isClose
+              child: noWay != null
+                  ? Padding(
+                      padding: const EdgeInsets.all(24),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        children: [
+                          const Icon(
+                            Icons.location_searching,
+                            color: kRed600,
+                            size: 100,
+                          ),
+                          const SizedBox(height: 20),
+                          Text(
+                            noWay,
+                            textAlign: TextAlign.center,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 22,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                    )
+                  : isClose
                   ? Column(
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
@@ -487,29 +521,30 @@ class _SosNavigationScreenState extends State<SosNavigationScreen> {
           ),
 
           // 3. Distance Metrics
-          Padding(
-            padding: const EdgeInsets.only(bottom: 20.0),
-            child: Column(
-              children: [
-                Text(
-                  "${_distanceToTarget.toStringAsFixed(0)}m",
-                  style: TextStyle(
-                    color: color,
-                    fontSize: 72,
-                    fontWeight: FontWeight.bold,
+          if (noWay == null)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 20.0),
+              child: Column(
+                children: [
+                  Text(
+                    "${_distanceToTarget.toStringAsFixed(0)}m",
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 72,
+                      fontWeight: FontWeight.bold,
+                    ),
                   ),
-                ),
-                Text(
-                  isClose ? "ARRIVED" : "DISTANCE",
-                  style: TextStyle(
-                    color: color.withOpacity(0.8),
-                    fontSize: 16,
-                    letterSpacing: 2,
+                  Text(
+                    isClose ? "ARRIVED" : "DISTANCE",
+                    style: TextStyle(
+                      color: color.withOpacity(0.8),
+                      fontSize: 16,
+                      letterSpacing: 2,
+                    ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
-          ),
 
           // 4. Stop Rescue Button
           SafeArea(
