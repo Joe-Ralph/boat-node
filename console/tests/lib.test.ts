@@ -264,3 +264,20 @@ test('demo gateways: add, keys, cancel', async () => {
   const next = await src.nextMeshSrc();
   assert.ok(next < 232 && next % 57 < 51 && !fleet.boats.some((b) => b.mesh_src_id === next));
 });
+
+test('demo admins: appoint, move, remove', async () => {
+  const src = demoSource(new DemoFleet(NOW));
+  const [v1, v2] = await src.villages();
+  const of = async (email: string) => (await src.admins()).find((a) => a.email === email);
+  assert.deepEqual((await src.admins()).map((a) => a.village_name), [null, v1.name, v2.name]);
+  await src.appointAdmin(' Owner1@example.com', v1.id);
+  assert.equal((await of('owner1@example.com'))?.village_name, v1.name);
+  await src.appointAdmin('owner1@example.com', v2.id);
+  const a = (await of('owner1@example.com'))!;
+  assert.equal(a.village_name, v2.name);
+  await src.removeAdmin(a.id);
+  assert.equal(await of('owner1@example.com'), undefined);
+  await assert.rejects(src.appointAdmin('nobody@example.com', v1.id), /no_such_person/);
+  await assert.rejects(src.appointAdmin('joe@example.com', v1.id), /is_super_admin/);
+  assert.match(friendlyError(new Error('no_such_person')), /signed up/);
+});

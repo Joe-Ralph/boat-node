@@ -10,7 +10,8 @@ export const Q = {
   fleet: { key: 'fleet', load: (s: Source) => s.fleet(), topics: ['fleet', 'frames'] as Topic[], pollMs: 20000 },
   gateways: { key: 'gateways', load: (s: Source) => s.gateways(), topics: ['gateways'] as Topic[], pollMs: 20000 },
   villages: { key: 'villages', load: (s: Source) => s.villages(), topics: [] as Topic[] },
-  people: { key: 'people', load: (s: Source) => s.people(), topics: [] as Topic[] },
+  people: { key: 'people', load: (s: Source) => s.people(), topics: ['people'] as Topic[] },
+  admins: { key: 'admins', load: (s: Source) => s.admins(), topics: ['people'] as Topic[] },
   sos: (n = 50) => ({ key: `sos:${n}`, load: (s: Source) => s.sosFeed(n), topics: ['sos'] as Topic[], pollMs: 15000 }),
   noKeys: { key: 'noKeys', load: async () => [] as GatewayKey[], topics: [] as Topic[] },      // village admins may not ask
   gatewayKeys: { key: 'gatewayKeys', load: (s: Source) => s.gatewayKeys(), topics: ['gateways'] as Topic[] },

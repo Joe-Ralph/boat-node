@@ -53,7 +53,7 @@
 
 4.  **Land Admin**
     *   **Objective**: Monitor all boats in a village.
-    *   **Permissions**: View Map with all village boats. Requires approval.
+    *   **Permissions**: View Map with all village boats. Appointed by a super admin in the admin console, not chosen in the app.
     *   **Data Access**: Read all boats in assigned village.
 
 5.  **Super User**

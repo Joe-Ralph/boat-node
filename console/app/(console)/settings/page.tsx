@@ -4,6 +4,7 @@ import { useData } from '@/lib/data/context.tsx';
 import { friendlyError } from '@/lib/data/source.ts';
 import { useAlarm } from '@/components/Alarm.tsx';
 import { PageHead } from '@/components/ui.tsx';
+import VillageAdmins from '@/components/VillageAdmins.tsx';
 import type { Settings } from '@/lib/types.ts';
 
 type NumKey = Exclude<keyof Settings, 'console_sos_sound' | 'mesh_shared_key'>;
@@ -62,6 +63,7 @@ export default function SettingsPage() {
         {msg ? <p role={msg.ok ? 'status' : 'alert'} className={msg.ok ? 'notice' : 'banner error'}>{msg.text}</p> : null}
         {canEdit ? <div className="row"><button className="btn primary" type="submit" disabled={busy}>{busy ? 'Saving…' : 'Save settings'}</button></div> : null}
       </form>
+      {canEdit ? <VillageAdmins /> : null}
       <section className="card pad stack" aria-labelledby="dev-h">
         <h2 id="dev-h">On this device</h2>
         <p className="muted">Browser notifications: {alarm.notifications === 'granted' ? 'on' : alarm.notifications === 'denied' ? 'blocked in the browser settings' : alarm.notifications === 'unsupported' ? 'not available in this browser' : 'off'}.</p>

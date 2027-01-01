@@ -40,5 +40,5 @@ If v13 says it couldn't get a lock, nothing was changed: run it again. Boats nee
 ```
 cd supabase/functions/mesh-ingest
 node --test _test/ingest.test.ts              # Node 22.18+, or: deno test --allow-read _test/
-backend/tests/run_local.sh                     # throwaway Postgres, v1..v13, SQL + this integration test
+backend/tests/run_local.sh                     # throwaway Postgres, v1..v14, SQL + this integration test
 ```

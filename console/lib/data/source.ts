@@ -1,5 +1,5 @@
 import type {
-  BoatFields, FleetBoat, FrameQuery, Gateway, GatewayFields, GatewayKey, LogPoint, Me, MeshFrame, Person, Settings,
+  Admin, BoatFields, FleetBoat, FrameQuery, Gateway, GatewayFields, GatewayKey, LogPoint, Me, MeshFrame, Person, Settings,
   SosEvent, Topic, UnknownSource, Village,
 } from '../types.ts';
 
@@ -15,6 +15,10 @@ export interface Source {
   setSosAck(eventKey: string, ack: 1 | 2 | 3): Promise<void>;
   villages(): Promise<Village[]>;
   people(): Promise<Person[]>;
+  admins(): Promise<Admin[]>;
+  /** Also moves an admin to another village. The person has to have signed up already. */
+  appointAdmin(email: string, villageId: string): Promise<void>;
+  removeAdmin(id: string): Promise<void>;
   settings(): Promise<Settings>;
   saveSettings(s: Partial<Settings>): Promise<void>;
   saveBoat(id: string | null, f: BoatFields): Promise<string>;
@@ -54,6 +58,10 @@ export function friendlyError(e: unknown): string {
     gateway_not_found: 'That gateway no longer exists.',
     gateway_number_in_use: 'Another gateway has that number.',
     bad_gateway_number: 'Gateway numbers run from 0xFFF0 to 0xFFFE.',
+    no_such_person: 'Nobody has signed up with that address, or they are no longer a village admin.',
+    pick_a_village: 'Pick a village.',
+    is_super_admin: 'That account is a super admin already.',
+    'Could not find the function': 'The database is missing a newer schema (backend/migrations).',
     range_too_long: 'Pick 31 days or less.',
   };
   for (const [k, v] of Object.entries(map)) if (msg.includes(k)) return v;

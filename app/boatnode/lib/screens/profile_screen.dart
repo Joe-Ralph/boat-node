@@ -24,11 +24,11 @@ class _ProfileScreenState extends State<ProfileScreen> {
   List<Map<String, dynamic>> _villages = [];
   bool _isLoading = false;
 
+  // Village admins are appointed in the admin console.
   final List<Map<String, String>> _roles = [
     {'value': 'owner', 'label': 'Boat Owner'},
     {'value': 'crew', 'label': 'Boat Crew'},
     {'value': 'land_user', 'label': 'Land User'},
-    {'value': 'land_admin', 'label': 'Land Admin'},
   ];
 
   @override
@@ -301,8 +301,6 @@ class _ProfileScreenState extends State<ProfileScreen> {
         return "Boat Joiner: Join a boat for fishing, view status, and use SOS.";
       case 'land_user':
         return "Land User: Track a specific boat from land (Internet required).";
-      case 'land_admin':
-        return "Land Admin: Monitor all boats in your village (Requires approval).";
       default:
         return "";
     }
