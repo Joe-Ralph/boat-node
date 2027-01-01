@@ -6,7 +6,9 @@
   longest unlisted first (it decides whether a boat counts as "in range"), then
   with room left those that arrived inside RELAY frames. A HAVE frame after it
   says whose locations of the last cycle arrived at all, so that boats carry
-  again what is missing and nothing else.
+  again what is missing and nothing else. Both frames say so when this Pi has
+  no way to the backend: boats go on as before, but their light stops saying
+  that they are tracked.
 - SOS copies are forwarded to the backend at most every 8 s per (boat, seq);
   the backend checks the signature and returns the signed answer to transmit.
 """
@@ -39,6 +41,7 @@ class _Boat:
 class GatewayLogic:
     def __init__(self, gw_src: int = p.GATEWAY_MIN):
         self.set_number(gw_src)
+        self.offline = False         # what boats say stays on this Pi: they must not tell their crew that they are tracked
         self.beacon_seq = 0
         self.beacon_block = -1       # the 30 s block the last beacon went out in
         self.cycle = 1               # code, see protocol.CYCLE_BLOCKS
@@ -148,7 +151,10 @@ class GatewayLogic:
         self.beacon_seq = (self.beacon_seq + 1) & 0xFFFF
         self.stats["beacons"] += 1
         code = self.cycle if self._boats else 0      # nobody heard yet: boats keep the cycle they have
-        return p.encode_beacon(self.gw_src, self.beacon_seq, int(utc), direct, relayed, code << p.CYCLE_SHIFT)
+        return p.encode_beacon(self.gw_src, self.beacon_seq, int(utc), direct, relayed, code << p.CYCLE_SHIFT | self._state())
+
+    def _state(self) -> int:
+        return p.FLAG_LAND_OFFLINE if self.offline else 0
 
     def make_have(self, utc: float) -> bytes:
         # At the end of a block that block's boats have all sent. At its start the one before is the last.
@@ -161,4 +167,4 @@ class GatewayLogic:
         # Two boats can share a bit: it has to be true of both.
         lacks = {s % p.HAVE_BITS for s in lacks}
         return p.encode_have(self.gw_src, block, int(utc), {s for s in have if s % p.HAVE_BITS not in lacks},
-                             self.cycle << p.CYCLE_SHIFT)
+                             self.cycle << p.CYCLE_SHIFT | self._state())

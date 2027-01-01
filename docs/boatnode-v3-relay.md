@@ -91,7 +91,7 @@ Unit-test the hysteresis on the host with the native test environment.
 
 **Out of range (RELAYED or ISOLATED)**
 1. Every POS interval, send POS with `RELAY_REQ` set. Positions aren't retried, because the next one replaces them.
-2. Hearing its own `src`/`seq` inside a neighbour's RELAY is the per-hop acknowledgement. The LED shows "relayed".
+2. Hearing its own `src`/`seq` inside a neighbour's RELAY is the per-hop acknowledgement. The light flashes blue twice.
 3. In phase 3, it also relays for others when its `gw_hops` < 3.
 
 **SOS (any state)**
@@ -126,7 +126,7 @@ Unit-test the hysteresis on the host with the native test environment.
   - `relay_table.cpp` (pending neighbour entries, suppression, acknowledgements), pure logic with unit tests
   - `radio_task.cpp`: RadioLib driver, DIO0 interrupt, channel check before each send, send queue with priority SOS > ACK > RELAY/POS.
 - Connect the module to the GPS fix, battery %, button and BLE in `main.cpp`. Today `main.cpp` never starts the mesh.
-- LED: green = in range, blue blink = relayed, amber = isolated, red fast = SOS active, green pulse = SOS acknowledged.
+- LED: see [boatnode-light.md](boatnode-light.md).
 
 **Phase 2: gateway and backend**
 - Pi listener service and `global_conf.json` changes (part 1).

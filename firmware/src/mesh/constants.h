@@ -41,6 +41,8 @@ constexpr uint8_t  FLAG_RELAY_REQ         = 0x02;   // "please pass this on"
 constexpr uint8_t  FLAG_JOURNEY           = 0x04;   // own location may be tracked
 constexpr uint8_t  FLAG_GPS_FIX           = 0x08;
 constexpr uint8_t  FLAG_LOW_BATT          = 0x10;
+// In a frame from land (beacon, HAVE) the same bit says: this Pi can't pass on what it hears, its internet is down.
+constexpr uint8_t  FLAG_LAND_OFFLINE      = 0x10;
 // Bits 5-7: how long the fleet's send cycle is (see "Slots"). 0 = not said (older firmware).
 constexpr uint8_t  FLAG_CYCLE_SHIFT       = 5;
 constexpr uint8_t  FLAG_CYCLE_MASK        = 0xE0;
@@ -158,6 +160,17 @@ constexpr uint32_t SOS_HUSH_EVERY_MS      = 10000;  // but not more often than t
 constexpr uint8_t  LOW_BATT_THRESHOLD_PC  = 10;
 constexpr uint8_t  CRITICAL_BATT_PC       = 5;
 constexpr uint8_t  BATT_UNKNOWN           = 0xFF;
+
+// ---------------------------------------------------------------------------
+// Status light (docs/boatnode-light.md)
+// ---------------------------------------------------------------------------
+constexpr uint32_t PROOF_MAX_AGE_MS       = 5u * 60u * 1000u;    // "tracked": land has a position no older than this
+constexpr uint32_t PROOF_MAX_AGE_BIG_MS   = 10u * 60u * 1000u;   // in fleets so big that a boat sends every 2 minutes or less often
+constexpr uint32_t HIGH_IDS_KEPT_MS       = 60u * 60u * 1000u;
+constexpr uint32_t SOS_ANSWER_LIGHT_MS    = 60u * 60u * 1000u;   // how long the light says that land has our call
+constexpr uint8_t  LIGHT_BATT_LOW_PC      = 20;                  // the app warns at the same figure
+constexpr uint8_t  LIGHT_BATT_OK_PC       = 25;
+constexpr uint32_t LIGHT_BROWNOUT_MS      = 60u * 60u * 1000u;   // the supply dipped and restarted the board: say "battery low" this long
 
 // ---------------------------------------------------------------------------
 // BLE

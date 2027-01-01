@@ -1,4 +1,4 @@
-> Superseded for protocol v3 by V3_BENCH.md. Kept for the v2 design history.
+> Superseded for protocol v3 by V3_BENCH.md, and its light codes by docs/boatnode-light.md. Kept for the v2 design history.
 
 # Layer 2 — single-device bench tests
 

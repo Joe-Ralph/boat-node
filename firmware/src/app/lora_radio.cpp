@@ -9,7 +9,8 @@
 namespace {
 SX1276 radio = new Module(PIN_LORA_NSS, PIN_LORA_DIO0, PIN_LORA_RST, PIN_LORA_DIO1);
 volatile bool dio0_flag = false;
-void IRAM_ATTR on_dio0() { dio0_flag = true; }
+void (*on_wake)() = nullptr;
+void IRAM_ATTR on_dio0() { dio0_flag = true; if (on_wake) on_wake(); }
 
 void rearm() {
   dio0_flag = false;          // TX-done / CAD-done also fire DIO0
@@ -17,7 +18,8 @@ void rearm() {
 }
 }  // namespace
 
-bool LoraRadio::begin() {
+bool LoraRadio::begin(void (*woken)()) {
+  on_wake = woken;
   SPI.begin(PIN_LORA_SCK, PIN_LORA_MISO, PIN_LORA_MOSI, PIN_LORA_NSS);
   const int16_t st = radio.begin(MESH_FREQ_MHZ, MESH_BW_KHZ, MESH_SF, MESH_CR,
                                  MESH_SYNC_WORD, MESH_TX_DBM, MESH_PREAMBLE);

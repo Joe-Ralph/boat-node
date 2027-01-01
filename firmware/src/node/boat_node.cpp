@@ -39,6 +39,13 @@ void BoatNode::set_fix(bool valid, int32_t lat, int32_t lon, uint16_t spd, uint1
 void BoatNode::set_battery(uint8_t pct) {
   loc_.batt_pc = pct;
   if (pct != BATT_UNKNOWN) sos_.battery_check(pct);
+  // The reading dips while the radio sends: once low, it takes a real charge to clear.
+  batt_low_ = pct != BATT_UNKNOWN && pct < (batt_low_ ? LIGHT_BATT_OK_PC : LIGHT_BATT_LOW_PC);
+}
+
+void BoatNode::set_journey(bool active) {
+  if (!active) proof_.forget();       // from here on nobody is told where we are
+  journey_ = active;
 }
 
 Header BoatNode::header(uint8_t type, uint16_t seq, uint8_t flags, uint32_t now_ms) const {
@@ -89,6 +96,9 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
       if (!cycle_code_of(f.hdr.flags) || cycle_code_of(f.hdr.flags) > CYCLE_CODE_MAX) break;
       relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have, f.hdr.src);
       if (seq_seeded_ && (uint16_t)(f.hdr.seq - loc_seq_) < cycle_blocks(cycle_code_of(f.hdr.flags)) && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
+      // For the light: only while the bit can be nobody else's, and only from a Pi that passes on what it has.
+      if (cfg_.src < HAVE_BITS && !high_ids_ && !(f.hdr.flags & FLAG_LAND_OFFLINE) && f.have[cfg_.src / 8] >> (cfg_.src % 8) & 1)
+        proof_.land_has_one_of(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)));
       break;
     case PKT_POS:    note_boat(f, len, snr_db, now_ms); handle_location(f, now_ms); break;
     case PKT_PACK:
@@ -128,6 +138,8 @@ uint8_t rank_of(const Frame& f) {
 }  // namespace
 
 void BoatNode::note_boat(const Frame& f, size_t len, float snr_db, uint32_t now_ms) {
+  note_id(f.hdr.src, now_ms);
+  for (uint8_t i = 0; i < f.n_entries; ++i) note_id(f.entries[i].src, now_ms);
   const uint8_t their_rank = rank_of(f);
   const uint8_t hops = f.hdr.flags & FLAG_IN_RANGE ? 0 : f.loc.gw_hops;
   if (hops < MAX_STEPS && snr_db >= BEACON_SNR_MIN_DB) {
@@ -172,8 +184,11 @@ void BoatNode::handle_beacon(const Frame& f, size_t len, float snr_db, uint32_t 
   bool direct_self = false, relayed_self = false;
   for (uint8_t i = 0; i < f.n_direct + f.n_relayed; ++i) {
     const AckRef& a = f.acks[i];
-    if (a.src == cfg_.src) (i < f.n_direct ? direct_self : relayed_self) = true;
-    else {
+    if (a.src != cfg_.src) note_id(a.src, now_ms);
+    if (a.src == cfg_.src) {
+      (i < f.n_direct ? direct_self : relayed_self) = true;
+      if (!(f.hdr.flags & FLAG_LAND_OFFLINE)) proof_.land_has(a.seq);
+    } else {
       relays_.on_gateway_ack(a.src, a.seq, f.hdr.src);
       map_.heard(a.src % cycle_slots(cycle_), a.src, now_ms);
     }
@@ -214,7 +229,7 @@ void BoatNode::handle_relay(const Frame& f, uint32_t now_ms) {
     const RelayEntry& e = f.entries[i];
     if (e.src == cfg_.src) {
       // A neighbour closer to land is carrying our location: that's our receipt.
-      if (rank_of(f) < rank(now_ms)) link_.on_relay_receipt(now_ms);
+      if (rank_of(f) < rank(now_ms)) { link_.on_relay_receipt(now_ms); proof_.carried(e.seq); }
     } else if (take) {
       Location l;
       l.lat1e7 = e.lat1e7; l.lon1e7 = e.lon1e7; l.batt_pc = e.batt_pc;
@@ -442,6 +457,12 @@ void BoatNode::location_timer(uint32_t now_ms) {
   }
 }
 
+uint32_t BoatNode::next_location_in(uint32_t now_ms) const {
+  if (!clock_.ok() || next_slot_utc_ == 0) return 0;
+  const int64_t d = next_slot_utc_ + SLOT_LEAD_MS - clock_.utc(now_ms);
+  return d <= 0 ? 0 : (uint32_t)d;
+}
+
 // Counts up with time (one per 30 s), so a boat that restarts goes on from
 // where it was instead of from 1, which others would take for old news.
 uint16_t BoatNode::next_loc_seq(uint32_t now_ms) {
@@ -496,6 +517,7 @@ void BoatNode::send_location(uint32_t now_ms, uint32_t room_ms) {
   const Header h = header(n == 0 ? PKT_POS : pack ? PKT_PACK : PKT_RELAY, seq, flags, now_ms);
   const size_t len = n == 0 ? encode_pos(h, own, buf) : pack ? encode_pack(h, own, entries, n, buf) : encode_relay(h, own, entries, n, buf);
   dedup_.seen_then_insert(cfg_.src, h.seq, h.type);
+  proof_.made(h.seq, journey_ && fix_, now_ms);
   if (n) { stats_.tx_relay++; stats_.relayed_entries += n; } else stats_.tx_pos++;
   txq_.drop(PRIO_LOCATION);
   txq_.push(PRIO_LOCATION, buf, len);
@@ -554,7 +576,12 @@ void BoatNode::tick(uint32_t now_ms) {
     txq_.push(PRIO_CONTROL, buf, len);
     stats_.tx_cancel++;
   }
+  // Its answer stays on the light for longer than the call's own steps last.
+  if (sos_.phase() == SosPhase::ACKED && last_sos_phase_ != SosPhase::ACKED) { answered_light_ = true; answered_light_ms_ = now_ms; }
+  if (sos_.phase() == SosPhase::ACTIVE || sos_.phase() == SosPhase::CANCELED || now_ms - answered_light_ms_ >= SOS_ANSWER_LIGHT_MS) answered_light_ = false;
   last_sos_phase_ = sos_.phase();
+  proof_.tick(now_ms);
+  if (high_ids_ && now_ms - high_ids_ms_ > HIGH_IDS_KEPT_MS) high_ids_ = false;
 
   // Repeats for others.
   for (size_t len; (len = repeats_.poll(now_ms, buf)) != 0;) {
@@ -565,14 +592,18 @@ void BoatNode::tick(uint32_t now_ms) {
   location_timer(now_ms);
 }
 
-LedPattern BoatNode::led(uint32_t now_ms) const {
-  if (sos_.phase() == SosPhase::ACTIVE) return LedPattern::SOS_ACTIVE;
-  if (sos_.phase() == SosPhase::ACKED)  return LedPattern::SOS_ACKED;
-  switch (link_.phase(now_ms)) {
-    case LinkPhase::IN_RANGE: return LedPattern::IN_RANGE;
-    case LinkPhase::RELAYED:  return LedPattern::RELAYED;
-    default:                  return LedPattern::ISOLATED;
-  }
+// Beyond 162 boats each sends every 2 to 4 minutes, and land gets round to naming a boat less often.
+uint32_t BoatNode::proof_age_ms() const { return cycle_ms(cycle_) >= 120000 && cycle_heard_ms_ ? PROOF_MAX_AGE_BIG_MS : PROOF_MAX_AGE_MS; }
+
+LightCode BoatNode::light(uint32_t now_ms) const {
+  if (sos_.phase() == SosPhase::ACTIVE) return LightCode::SOS_CALLING;
+  if (answered_light_ || sos_.phase() == SosPhase::ACKED) return LightCode::SOS_ANSWERED;
+  // A Pi takes any boat's position, but nobody finds one under a number that isn't registered.
+  if (!journey_ || !cfg_.registered) return LightCode::NOT_TRACKED;
+  const uint32_t age = proof_age_ms();
+  if (proof_.on_land(now_ms, age))    return LightCode::TRACKED;
+  if (proof_.on_its_way(now_ms, age)) return LightCode::PASSED_ON;
+  return LightCode::NOT_TRACKED;
 }
 
 void BoatNode::tx_done() {
