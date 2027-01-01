@@ -106,6 +106,33 @@ test("SOS: tampered, unknown boat, stale, replayed seq -> no ACK", async () => {
   assert.match(out.results[0].result, /^bad_frame/);
 });
 
+test("SOS that waited on a Pi without internet: what counts is when it was heard", async () => {
+  const late = async (rxAt: unknown, now: number, name = "sos") => {
+    const db = new MockDb(), b = batch(name);
+    Object.assign(b.frames[0], { rx_at: rxAt });
+    const out = await handleBatch(db, b, now);
+    return [out.results[0].result, out.tx.length, db.sos[0]?.sentAt?.getTime() ?? null];
+  };
+  const made = decode(F.sos).ts, kept = ["ok", 1, made * 1000], no = ["stale", 0, null];
+  assert.deepEqual(await late(made + 2, made + 3600), kept);
+  assert.deepEqual(await late(made - 90000, made + 3600), kept);            // that Pi's clock was behind: nobody hears a call before it is made
+  assert.deepEqual(await late(made + 3590, made + 3600), no);               // heard an hour after it was made: a recording
+  assert.deepEqual(await late(undefined, made + 3600), no);
+  assert.deepEqual(await late("soon", made + 3600), no);
+  assert.deepEqual(await late(made + 9e6, made + 3600), kept);              // nor in the future
+  assert.deepEqual(await late(made + 2, made + 2 * 86400), no);             // too old to send anyone
+  assert.deepEqual(await late(made - 3600, made - 3600), no);               // made in the future
+  const cancel = decode(F.cancel).ts;
+  assert.equal((await late(cancel + 2, cancel + 3600, "cancel"))[0], "canceled:2");    // or the late call would stay open
+});
+
+test("many repeats of one call in a batch get one answer", async () => {
+  const db = new MockDb();
+  const out = await handleBatch(db, batch("sos", "sos_hop1", "sos"), NOW);
+  assert.equal(db.sos.length, 3);
+  assert.equal(out.tx.length, 1);
+});
+
 test("cancel verified and applied", async () => {
   const db = new MockDb();
   const out = await handleBatch(db, batch("cancel"), NOW);

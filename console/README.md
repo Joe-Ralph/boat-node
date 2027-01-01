@@ -33,7 +33,7 @@ Only `land_admin` and `super_admin` accounts can sign in.
 
 ## Needs
 
-- Schema v12, v13 and v14 applied, in that order (`backend/migrations/`). v14 may also go in first.
+- Schema v12, v13 and v14 applied, in that order (`backend/migrations/`). v14 may also go in first. With v15 an SOS shows when it was sent, if it came late.
 - mesh-ingest redeployed (it writes the frame log and gateway health, and knows the keys).
 - Pi listener 0.4.0 (takes its number from the console; 0.3.0 reports drops and health, and can use a key of its own too).
 - Firmware with `STATUS?` for the full USB read-out; older boards still answer `ID?` and can be provisioned.

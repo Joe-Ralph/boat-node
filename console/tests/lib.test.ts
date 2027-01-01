@@ -8,6 +8,7 @@ import { parseStatus, readId, readStatus, writeProvision, newSecretHex } from '.
 import { DemoFleet, demoSource, demoBoard } from '../lib/data/demo.ts';
 import { friendlyError } from '../lib/data/source.ts';
 import { distanceKm, envLines, freeNumbers, gatewayNotes, idFor, keyHash, newGatewayKey, sendsAt, turnOf } from '../lib/gateways.ts';
+import { lateBy, sentAt } from '../lib/sos.ts';
 import { inVillage, NO_VILLAGE } from '../lib/village.ts';
 import { readFileSync } from 'node:fs';
 import { DEFAULT_SETTINGS } from '../lib/types.ts';
@@ -280,4 +281,14 @@ test('demo admins: appoint, move, remove', async () => {
   await assert.rejects(src.appointAdmin('nobody@example.com', v1.id), /no_such_person/);
   await assert.rejects(src.appointAdmin('joe@example.com', v1.id), /is_super_admin/);
   assert.match(friendlyError(new Error('no_such_person')), /signed up/);
+});
+
+test('an SOS that a gateway without internet brought later says so', () => {
+  const e = (sent: string | null) => ({ created_at: at(0), sent_at: sent });
+  assert.equal(lateBy(e(at(40))), 40);
+  assert.equal(sentAt(e(at(40))), at(40));
+  assert.equal(lateBy(e(at(1))), null);
+  assert.equal(lateBy(e(null)), null);
+  assert.equal(lateBy({ created_at: at(0) }), null);        // schema before v15
+  assert.equal(lateBy(e(at(-2))), null);                    // the boat's clock is a little ahead
 });

@@ -94,7 +94,7 @@ void BoatNode::on_rx(const uint8_t* buf, size_t len, float snr_db, uint32_t now_
     case PKT_HAVE:
       if (is_gateway_addr(f.hdr.src)) link_.on_gateway_heard(now_ms, f.hdr.src);
       if (!cycle_code_of(f.hdr.flags) || cycle_code_of(f.hdr.flags) > CYCLE_CODE_MAX) break;
-      relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have, f.hdr.src);
+      relays_.on_have(f.hdr.seq, cycle_blocks(cycle_code_of(f.hdr.flags)), f.have, f.hdr.src, f.hdr.flags & FLAG_LAND_OFFLINE);
       if (seq_seeded_ && (uint16_t)(f.hdr.seq - loc_seq_) < cycle_blocks(cycle_code_of(f.hdr.flags)) && f.have[cfg_.src % HAVE_BITS / 8] >> (cfg_.src % HAVE_BITS % 8) & 1) link_.on_relay_receipt(now_ms);
       // For the light: only while the bit can be nobody else's, and only from a Pi that passes on what it has.
       if (cfg_.src < HAVE_BITS && !high_ids_ && !(f.hdr.flags & FLAG_LAND_OFFLINE) && f.have[cfg_.src / 8] >> (cfg_.src % 8) & 1)
@@ -189,7 +189,7 @@ void BoatNode::handle_beacon(const Frame& f, size_t len, float snr_db, uint32_t 
       (i < f.n_direct ? direct_self : relayed_self) = true;
       if (!(f.hdr.flags & FLAG_LAND_OFFLINE)) proof_.land_has(a.seq);
     } else {
-      relays_.on_gateway_ack(a.src, a.seq, f.hdr.src);
+      if (!(f.hdr.flags & FLAG_LAND_OFFLINE)) relays_.on_gateway_ack(a.src, a.seq, f.hdr.src);
       map_.heard(a.src % cycle_slots(cycle_), a.src, now_ms);
     }
   }

@@ -7,6 +7,7 @@
 import { decode, DecodeError, encodeAck, FLAG, hex, T, verifySignature, type Frame } from "./codec.ts";
 
 export const REPLAY_WINDOW_S = 300;
+export const LATE_MAX_S = 86400;  // a call that waited longer on a Pi without internet is only logged
 const GATEWAY_MIN = 0xfff0;       // land's addresses: 0xFFF0 to 0xFFFE
 
 export interface LocationRow {
@@ -16,13 +17,13 @@ export interface LocationRow {
 }
 export interface SosRow {
   src: number; seq: number; lat: number; lon: number; battery: number | null; reason: number;
-  triggerShortId: number; hops: number; gateway: string;
+  triggerShortId: number; hops: number; gateway: string; sentAt: Date | null;
 }
 export interface Db {
   boatSecret(src: number): Promise<Uint8Array | null>;
   recordLocation(r: LocationRow): Promise<string>;
   ingestSos(r: SosRow): Promise<{ status: string; receivers?: number; ack_status?: number }>;
-  cancelSos(src: number, seq: number): Promise<number>;
+  cancelSos(src: number, seq: number, sentAt: Date | null): Promise<number>;
   gatewaySeen(id: string, src: number, frames: number): Promise<void>;
   /** v12: the console's frame log. Optional so older databases keep working. */
   logFrames?(rows: FrameLogRow[]): Promise<void>;
@@ -83,6 +84,18 @@ export async function answerTo(key: Uint8Array, f: Frame, status: number, nowS: 
   return encodeAck(key, GATEWAY_MIN, h[0] | h[1] << 8, f.ts + half * 30, f.src, f.seq, status);
 }
 
+/**
+ * Is this a recorded call, sent again by someone else? The call says when it was made. What counts is when a Pi heard it:
+ * without internet it can bring it much later. A Pi that heard it before it was made, or hears it in the future, has a
+ * wrong clock, which says nothing against the call. (The database takes no call twice, nor one older than the last.)
+ */
+export function replayed(ts: number, rxAt: number | undefined, nowS: number): boolean {
+  if (ts === 0 || Math.abs(nowS - ts) <= REPLAY_WINDOW_S) return false;
+  const heard = num(rxAt);
+  if (ts > nowS || nowS - ts > LATE_MAX_S || heard === null) return true;
+  return heard - ts > REPLAY_WINDOW_S && heard <= nowS + REPLAY_WINDOW_S;
+}
+
 /** Could this be a key at all? Says no to noise before anything is read or looked up. */
 export const looksLikeKey = (token: string | null, shared: string | undefined): token is string =>
   !!token && (/^bng_[0-9a-f]{48}$/.test(token) || tokenOk(token, shared));
@@ -112,6 +125,7 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
   };
   const frames = Array.isArray(batch.frames) ? batch.frames.slice(0, 200) : [];
   const log: FrameLogRow[] = [];
+  const answers = new Map<string, string>();
 
   for (let i = 0; i < frames.length; i++) {
     const inF = frames[i];
@@ -162,11 +176,13 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
           const key = await secret(f.src);
           if (!key) { r.result = "unknown_boat"; break; }
           if (!await verifySignature(key, f.raw)) { r.result = "bad_signature"; break; }
-          if (f.ts !== 0 && Math.abs(nowS - f.ts) > REPLAY_WINDOW_S) { r.result = "stale"; break; }
+          if (replayed(f.ts, inF.rx_at, nowS)) { r.result = "stale"; break; }
+          if (f.ts && nowS - f.ts > REPLAY_WINDOW_S) detail.late_s = nowS - f.ts;
           const l = f.loc!;
           const res = await db.ingestSos({
             src: f.src, seq: f.seq, lat: l.lat1e7 / 1e7, lon: l.lon1e7 / 1e7, battery: battery(l.batt),
             reason: f.reason ?? 0, triggerShortId: f.triggerUser ?? 0, hops: f.hops, gateway,
+            sentAt: f.ts ? new Date(f.ts * 1000) : null,
           });
           r.result = res.status;
           detail.reason = f.reason ?? 0;
@@ -174,8 +190,8 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
           if (typeof res.receivers === "number") detail.receivers = res.receivers;
           if (typeof res.ack_status === "number") detail.ack_status = res.ack_status;
           if (res.status === "ok" || res.status === "duplicate") {
-            const ack = hex.fromBytes(await answerTo(key, f, res.ack_status ?? 0, nowS));
-            if (!out.tx.includes(ack)) out.tx.push(ack);
+            // One for each call: after an outage a Pi brings every repeat of it.
+            answers.set(`${f.src}:${f.seq}`, hex.fromBytes(await answerTo(key, f, res.ack_status ?? 0, nowS)));
           }
           break;
         }
@@ -183,9 +199,10 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
           const key = await secret(f.src);
           if (!key) { r.result = "unknown_boat"; break; }
           if (!await verifySignature(key, f.raw)) { r.result = "bad_signature"; break; }
-          if (f.ts !== 0 && Math.abs(nowS - f.ts) > REPLAY_WINDOW_S) { r.result = "stale"; break; }
+          if (replayed(f.ts, inF.rx_at, nowS)) { r.result = "stale"; break; }
+          if (f.ts && nowS - f.ts > REPLAY_WINDOW_S) detail.late_s = nowS - f.ts;
           detail.cancel_seq = f.cancelSeq ?? 0;
-          r.result = `canceled:${await db.cancelSos(f.src, f.cancelSeq ?? 0)}`;
+          r.result = `canceled:${await db.cancelSos(f.src, f.cancelSeq ?? 0, f.ts ? new Date(f.ts * 1000) : null)}`;
           break;
         }
       }
@@ -214,6 +231,7 @@ export async function handleBatch(db: Db, batch: Batch, nowS = Math.floor(Date.n
       });
     }
   }
+  out.tx = [...answers.values()];
   // The log is for the console; a failure there must never lose a boat's frame.
   if (db.logFrames && log.length) {
     try { await db.logFrames(log); } catch (_e) { /* logged by the platform */ }

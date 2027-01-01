@@ -7,6 +7,8 @@ void RelayTable::upsert(uint16_t src, uint16_t seq, const Location& loc, uint32_
   Row* r = nullptr;
   for (auto& x : rows_) {
     if (x.used && x.src == src) {
+      // The one we only knew the number of. Somebody else is carrying it: ours to give only if land says it lacks it.
+      if (x.other && x.seq == seq) { x.other = false; x.loc = loc; x.made_ms = now_ms - age_ms; return; }
       // Same or older: keep what we have. But a boat that sent before it knew
       // the time numbered from 1, which can look newer than the right numbers
       // after it: what was made minutes later is newer whatever its number.
@@ -32,7 +34,8 @@ void RelayTable::on_overheard(uint16_t src, uint16_t seq) {
   for (auto& r : rows_) {
     if (!r.used || r.src != src) continue;
     if (seq_newer(r.seq, seq)) return;
-    if (r.seq != seq) { r.done = true; r.seq = seq; }   // something newer is on its way: not ours to give, but not to be revived
+    // Something newer is on its way, and what we have is old: not to be given under the new number.
+    if (r.seq != seq) { r.done = r.other = true; r.picked = r.spare = r.missing = false; r.landed_at = 0; r.before = r.seq; r.seq = seq; }
     if (++r.copies >= RELAY_MAX_COPIES) r.done = true;
     return;
   }
@@ -43,15 +46,19 @@ void RelayTable::on_gateway_ack(uint16_t src, uint16_t seq, uint16_t gw) {
     if (r.used && r.src == src && !seq_newer(r.seq, seq)) { r.done = true; r.landed_at = gw; }
 }
 
-void RelayTable::on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw) {
+void RelayTable::on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw, bool offline) {
   for (auto& r : rows_) {
     if (!r.used || (uint16_t)(seq - r.seq) >= blocks) continue;
     const uint16_t b = r.src % HAVE_BITS;
     // It sent twice in one cycle: land may have the first of them and not this one.
     if (bits[b / 8] >> (b % 8) & 1 && r.copies == 0 && r.before && (uint16_t)(r.seq - r.before) < blocks) continue;
-    if (bits[b / 8] >> (b % 8) & 1) { r.done = true; r.landed_at = gw; }
+    if (bits[b / 8] >> (b % 8) & 1 && offline) {
+      if (r.landed_at || r.other || r.spare) continue;
+      r.spare = true; r.done = r.missing = false; r.copies = RELAY_MAX_COPIES - 1;
+    }
+    else if (bits[b / 8] >> (b % 8) & 1) { r.done = true; r.landed_at = gw; }
     // The bit can stand for another location of that boat in the same cycle. So the Pi that set it may take it back.
-    else if (!r.landed_at || r.landed_at == gw) { r.landed_at = 0; r.done = false; r.copies = 0; r.missing = true; }
+    else if (!r.other && (!r.landed_at || r.landed_at == gw)) { r.landed_at = 0; r.done = false; r.copies = 0; r.missing = true; }
   }
 }
 

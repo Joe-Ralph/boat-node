@@ -67,6 +67,7 @@ class Service:
         self.uplink.gateway_src = self.logic.gw_src
         self.uplink.stats = self.stats
         self.clock, self.wall = clock, wall
+        self.uplink.clock, self.uplink.through = clock, clock()
         self.started = wall()
         self.tx_sent = 0
         self.tx_refused = 0
@@ -166,12 +167,13 @@ class Service:
             log.info(json.dumps({"type": frame.type_name, "src": frame.src, "seq": frame.seq,
                                  "hops": frame.hops, "snr": snr, "rssi": rssi,
                                  "carried": [e.src for e in frame.entries]}))
+        urgent = frame.type in (p.SOS, p.CANCEL)
         if upload:
             if frame.ttl > p.TTL_USUAL:
                 raw = p.with_ttl(raw, p.TTL_USUAL)
             for r in p.as_relay(frame) if frame.type == p.PACK else [raw]:
-                self.uplink.enqueue(r, snr, rssi, self.wall())
-            if frame.type in (p.SOS, p.CANCEL):
+                self.uplink.enqueue(r, snr, rssi, self.wall() + self.clock_shift, urgent)
+            if urgent:
                 self.flush_now.set()
 
     # ---------------------------------------------------------------- TX out
@@ -218,7 +220,7 @@ class Service:
         if self.uplink.assigned not in (None, self.logic.gw_src):
             self.take_number(self.uplink.assigned)
         now, utc = self.clock(), self.wall() + self.clock_shift
-        self.logic.offline = self.uplink.offline(self.wall())
+        self.logic.offline = self.uplink.offline()
         # A turn at the end of the block is short: no beacon is made that would then come too late to be sent.
         ready = self.logic.turn == 0 or (not self.tx_queue and now >= self.next_tx_at)
         if ready and self.logic.beacon_due(utc):
@@ -268,6 +270,8 @@ class Service:
             try:
                 for frame in await loop.run_in_executor(None, self.uplink.flush):
                     self.queue_tx(frame, front=True)     # signed SOS answers jump the queue
+                if self.uplink.more:
+                    self.flush_now.set()
             except Exception:                            # one odd line or answer must not end all uploads
                 log.exception("upload failed")
                 await asyncio.sleep(1)

@@ -107,7 +107,7 @@ export function diagnose(b: FleetBoat, framesNewestFirst: MeshFrame[], gateways:
     add('signature', 'ok', 'Signatures match.', 'Its last SOS or cancel verified with the stored secret.');
   }
   const stale = day.find((f) => f.result === 'stale');
-  if (stale) add('clock', 'check', 'Its clock is off.', `An SOS ${ago(stale.received_at, now)} was more than 5 minutes off land's time, usually before the first GPS fix.`);
+  if (stale) add('clock', 'check', 'Its clock is off.', `An SOS ${ago(stale.received_at, now)} carried a time more than 5 minutes off, usually from before the first GPS fix.`);
 
   // 9. battery
   const batt = b.last_battery ?? b.live_battery;

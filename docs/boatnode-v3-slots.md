@@ -437,8 +437,9 @@ still on the fourth version with Pis that take turns 97.8 to 98.1%, with one SOS
   are about, use 0xFFF0, 0xFFF4, 0xFFF8 and 0xFFFC, one for each village, and keep those apart.
 - **The Pis' clocks must agree within about 0.1 s.** Run chrony or NTP. A Pi goes by its boats' GPS time when it hears them.
 - 15 Pis at most: that is all the numbers there are.
-- Bit 0x10 in the flags of a beacon or map says that this Pi can't reach the backend. Boats go on as before, but their light no longer
-  counts what that Pi has: see [boatnode-light.md](boatnode-light.md).
+- Bit 0x10 in the flags of a beacon or map says that this Pi can't reach the backend. It does so after 10 s without an upload. Boats in range
+  then say once more what only that Pi has, in frames with room left, so that another Pi can hear it, and their light no longer counts it: see
+  [boatnode-light.md](boatnode-light.md). Boats with older firmware go on as if that Pi had told land.
 - A map covers mesh ids up to 231, as before.
 - Between two villages with fleets of very different size, boats that hear both go by the longer cycle, and land's map for the
   shorter one can now and then mark a position as landed that isn't. The next one comes a cycle later.

@@ -38,7 +38,9 @@ public:
 
   // The Pi `gw` said which boats' locations it has (bit src % HAVE_BITS) of the
   // `blocks` seqs up to and including this one: one send cycle.
-  void on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw = ADDR_GATEWAY_MIN);
+  // offline: it has them for itself only, its internet is down. Rows it has then may go out once more where a frame has
+  // room, for another Pi to hear: after all that no Pi has, so that what the far boats say still gets as far as this one.
+  void on_have(uint16_t seq, uint8_t blocks, const uint8_t bits[], uint16_t gw = ADDR_GATEWAY_MIN, bool offline = false);
 
   // Pick up to `max` rows for the next RELAY frame. They count as carried once
   // sent() says that the frame went out. Returns how many were written to out. With `own`, only rows that fit into
@@ -62,6 +64,8 @@ private:
   struct Row {
     bool     used = false;
     bool     done = false;
+    bool     other = false;        // loc is an older one than seq: only the number of the newer was overheard
+    bool     spare = false;        // has had its one more copy for the sake of another Pi
     bool     picked = false;       // in the frame that is waiting to go out
     uint8_t  copies = 0;
     uint16_t src = 0, seq = 0;

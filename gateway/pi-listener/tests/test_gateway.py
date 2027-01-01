@@ -6,6 +6,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import socket
 import struct
 import tempfile
@@ -456,7 +457,9 @@ class OfflineTests(unittest.TestCase):
     def beacons(self, svc):
         """The next block's beacon and map: does either say that this Pi is on its own?"""
         svc.tx_queue.clear()
-        self.now += 30
+        self.now += 28
+        svc.uplink.flush(self.now)
+        self.now += 2
         svc.tick()
         frames = [p.decode(f) for f in svc.tx_queue]
         self.assertEqual([f.type for f in frames], [p.BEACON, p.HAVE])
@@ -474,7 +477,7 @@ class OfflineTests(unittest.TestCase):
         svc.uplink.flush(self.now + 60)
         self.assertFalse(self.beacons(svc))
 
-    def test_says_so_after_two_minutes_without_internet_and_takes_it_back(self):
+    def test_says_so_without_internet_and_takes_it_back(self):
         up = {"up": True}
         svc = self.service(up)
         svc.uplink.flush(self.now)
@@ -486,7 +489,7 @@ class OfflineTests(unittest.TestCase):
             svc.uplink.enqueue(F["pos_relay_req"], 5.0, -80.0, self.now)
             svc.uplink.flush(self.now)
             said.append(self.beacons(svc))
-        self.assertEqual(said, [False] * 3 + [True] * 5)
+        self.assertEqual(said, [True] * 8)
         up["up"] = True
         svc.uplink.backoff_until = 0
         svc.uplink.flush(self.now)
@@ -495,8 +498,117 @@ class OfflineTests(unittest.TestCase):
 
     def test_a_quiet_sea_is_not_offline(self):
         svc = self.service({"up": True})
+        for _ in range(1800):                                  # an hour of tries with nothing to send
+            svc.uplink.flush(self.now)
+            self.now += 2
+        self.assertFalse(svc.uplink.offline())
+
+    def test_while_the_backlog_goes_up_what_is_new_still_waits(self):
+        up = {"up": True}
+        svc = self.service(up)
         svc.uplink.flush(self.now)
-        self.assertFalse(svc.uplink.offline(self.now + 3600))
+        up["up"] = False
+        for _ in range(120):
+            svc.uplink.enqueue(F["pos_relay_req"], 5.0, -80.0, self.now)
+        svc.uplink.flush(self.now)
+        self.now += 300
+        up["up"] = True
+        svc.uplink._after_post = lambda ok, now, n=iter([True, False]), do=svc.uplink._after_post: do(next(n), now)   # cut again after one batch
+        svc.uplink.flush(self.now)
+        self.assertEqual(svc.uplink.pending(), 70)
+        self.assertTrue(svc.uplink.offline())
+class OutageTests(unittest.TestCase):
+    """The way to the backend is cut for a while."""
+    def setUp(self):
+        self.now, self.up, self.posts = 1766220060.6, True, []
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d)
+        cfg = Config({"BOATNODE_LOG_FRAMES": "0", "BOATNODE_BACKEND_URL": "http://b.invalid", "BOATNODE_SPOOL": d + "/spool"})
+        self.svc = Service(cfg, uplink=Uplink(cfg.backend_url, "t", "g", cfg.gateway_src, cfg.spool, opener=self.post),
+                           clock=lambda: self.now, wall=lambda: self.now)
+
+    def post(self, req, timeout=None):
+        if not self.up:
+            raise OSError("no route")
+        self.posts.append([f["raw"] for f in json.loads(req.data)["frames"]])
+        return _Resp({"tx": ["abcd"] if any(r[4:6] == "02" for r in self.posts[-1]) else []})
+
+    def flush(self):
+        return self.svc.uplink.flush(self.now)
+
+    def test_an_sos_goes_at_once_and_first_and_its_answer_waits_for_nothing(self):
+        u, pos, sos = self.svc.uplink, F["pos_relay_req"], F["sos"]
+        self.up = False
+        for _ in range(200):
+            u.enqueue(pos, 5.0, -80, self.now)
+        for _ in range(20):                                      # ten minutes of trying
+            self.flush()
+            self.now += 30
+        self.flush()
+        self.assertLessEqual(u.backoff_until - self.now, 60)
+        self.up = True
+        self.now += 0.5
+        self.assertEqual((self.flush(), self.posts), ([], []))   # not its turn to try yet
+        self.svc.on_frame(sos, 4.0, -90.0)
+        self.assertTrue(self.svc.flush_now.is_set())
+        self.assertEqual(self.flush(), [bytes.fromhex("abcd")])
+        self.assertEqual(self.posts, [[sos.hex()]])
+        self.assertTrue(u.more)
+        self.assertEqual(u.pending(), 200)
+        self.assertEqual(self.flush(), [])
+        self.assertEqual((u.more, u.pending(), len(self.posts)), (False, 0, 5))
+
+    def test_while_an_sos_waits_it_tries_every_few_seconds(self):
+        u = self.svc.uplink
+        self.up = False
+        self.svc.on_frame(F["sos"], 4.0, -90.0)
+        for _ in range(30):
+            self.flush()
+            self.assertLessEqual(u.backoff_until - self.now, 5)
+            self.now += 5
+        self.svc.on_frame(F["cancel"], 4.0, -90.0)
+        self.up = True
+        self.flush()
+        self.assertEqual(self.posts, [[F["sos"].hex(), F["cancel"].hex()]])
+
+    def test_an_sos_that_the_backend_could_not_store_is_sent_again(self):
+        u, trouble = self.svc.uplink, {"on": True}
+
+        def post(req, timeout=None):
+            self.posts.append([f["raw"] for f in json.loads(req.data)["frames"]])
+            return _Resp({"results": [{"i": i, "result": "error" if trouble["on"] and r == F["sos"].hex() else "ok"}
+                                      for i, r in enumerate(self.posts[-1])], "tx": []})
+        u._open = post
+        self.svc.on_frame(F["cancel"], 4.0, -90.0)
+        self.svc.on_frame(F["sos"], 4.0, -90.0)
+        u.enqueue(F["pos_relay_req"], 5.0, -80, self.now)
+        self.flush()                                             # the rest goes on meanwhile
+        self.assertEqual(self.posts, [[F["cancel"].hex(), F["sos"].hex()], [F["pos_relay_req"].hex()]])
+        self.assertEqual(u.pending(), 1)
+        self.svc.uplink.enqueue(F["cancel"], 4.0, -90, self.now, True)
+        self.flush()
+        self.assertEqual(self.posts[2:], [[F["sos"].hex(), F["cancel"].hex()]])
+        trouble["on"] = False
+        self.flush()
+        self.assertEqual((u.pending(), self.posts[3:]), (0, [[F["sos"].hex()]]))
+        trouble["on"] = True
+        self.svc.uplink.enqueue(F["sos"], 4.0, -90, self.now, True)
+        with self.assertLogs("boatnode_gw", "ERROR"):
+            for _ in range(100):
+                self.flush()
+        self.assertEqual(u.pending(), 0)                         # not for ever
+
+    def test_a_clock_set_back_does_not_stop_the_uploads(self):
+        u = self.svc.uplink
+        u.backoff_until = self.now + 86400
+        self.flush()
+        self.assertEqual(len(self.posts), 1)
+
+    def test_a_call_is_stamped_with_the_boats_time(self):
+        self.svc.clock_shift = 7200.0                            # the Pi started without the time
+        self.svc.on_frame(F["sos"], 4.0, -90.0)
+        with open(self.svc.uplink.urgent_path, encoding="utf-8") as fh:
+            self.assertEqual(json.loads(fh.read())["rx_at"], self.now + 7200)
 
 
 class SpoolTests(unittest.TestCase):

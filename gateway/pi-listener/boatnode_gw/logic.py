@@ -7,8 +7,9 @@
   with room left those that arrived inside RELAY frames. A HAVE frame after it
   says whose locations of the last cycle arrived at all, so that boats carry
   again what is missing and nothing else. Both frames say so when this Pi has
-  no way to the backend: boats go on as before, but their light stops saying
-  that they are tracked.
+  no way to the backend: then boats near it, with room left in their frames,
+  say what it has once more for another Pi to hear, and their light stops
+  saying that they are tracked.
 - SOS copies are forwarded to the backend at most every 8 s per (boat, seq);
   the backend checks the signature and returns the signed answer to transmit.
 """

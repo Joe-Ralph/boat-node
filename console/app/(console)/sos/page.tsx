@@ -8,6 +8,7 @@ import { useAlarm } from '@/components/Alarm.tsx';
 import { ACK_LABEL, SOS_REASON } from '@/lib/frames.ts';
 import { ago } from '@/lib/status.ts';
 import { when } from '@/lib/format.ts';
+import { lateBy, sentAt } from '@/lib/sos.ts';
 import { inVillage } from '@/lib/village.ts';
 import { Chip, ErrorNote, Loading, PageHead } from '@/components/ui.tsx';
 import type { SosEvent } from '@/lib/types.ts';
@@ -28,14 +29,16 @@ function SosCard({ e }: { e: SosEvent }) {
     try { await source.setSosAck(e.event_key, ack); } catch (x) { setErr(friendlyError(x)); } finally { setBusy(false); }
   };
   const ack = e.ack_status ?? 0;
+  const late = lateBy(e);
   return (
     <section className="card pad stack" style={{ borderColor: 'var(--sos)', borderWidth: 2 }} aria-labelledby={`sos-${e.event_key}`}>
       <div className="row between">
         <h2 id={`sos-${e.event_key}`}>SOS from {e.boat_name ?? 'unknown boat'}</h2>
         <Chip tone="bad">{SOS_REASON[e.reason ?? 0] ?? 'Reason not given'}</Chip>
       </div>
+      {late ? <p className="notice">This call is from {when(sentAt(e), now)}. It reached land {late} minutes later, because the gateway that heard it had no internet. The boat may be somewhere else by now.</p> : null}
       <dl className="facts">
-        <div><dt>Sent</dt><dd>{when(e.created_at, now)} ({ago(e.created_at, now)})</dd></div>
+        <div><dt>Sent</dt><dd>{when(sentAt(e), now)} ({ago(sentAt(e), now)})</dd></div>
         <div><dt>Village</dt><dd>{villages.nameOf(e.village_id) ?? 'none set'}</dd></div>
         <div><dt>Came by</dt><dd>{e.origin === 'phone_direct' ? 'the phone app' : `${e.hops ? `${e.hops} hops` : 'direct'}${e.gateway_id ? ` to ${e.gateway_id}` : ''}`}</dd></div>
         <div><dt>Position</dt><dd className="mono">{e.lat != null && e.lon != null ? `${e.lat.toFixed(5)}, ${e.lon.toFixed(5)}` : 'none'}</dd></div>
@@ -83,7 +86,7 @@ export default function Sos() {
             <thead><tr><th>When</th><th>Boat</th><th>Reason</th><th>Outcome</th><th>Marked by</th></tr></thead>
             <tbody>{past.map((e) => (
               <tr key={e.event_key}>
-                <td>{when(e.created_at, now)}</td>
+                <td>{when(sentAt(e), now)}{lateBy(e) ? <span className="sub">came {lateBy(e)} min late</span> : null}</td>
                 <td>{e.boat_id ? <Link href={`/boats/${e.boat_id}`}>{e.boat_name ?? 'boat'}</Link> : e.boat_name ?? '—'}<span className="sub">{e.origin === 'mesh' ? 'mesh' : 'phone'}</span></td>
                 <td>{SOS_REASON[e.reason ?? 0]}</td>
                 <td><Chip tone={STATUS[e.status]?.tone ?? 'mute'}>{STATUS[e.status]?.text ?? e.status}</Chip></td>

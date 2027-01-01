@@ -177,6 +177,8 @@ export interface SosEvent {
   ack_status: number | null;    // 0 received, 1 help sent, 2 resolved, 3 false alarm
   acked_at: string | null;
   acked_by_name: string | null;
+  /** When the boat made the call, if it knew the time (schema v15). A Pi without internet can bring it much later. */
+  sent_at?: string | null;
 }
 
 export interface Settings {
