@@ -388,18 +388,19 @@ class _NearbyScreenState extends State<NearbyScreen> {
                             userAgentPackageName: 'com.boatnode.app',
                             tileProvider: CachedTileProvider(),
                           ),
-                          PolylineLayer(
-                            polylines: [
-                              Polyline(
-                                points: GeofenceService.borderPoints,
-                                strokeWidth: 3.0,
-                                color: kRed600.withOpacity(0.7),
-                                pattern: StrokePattern.dashed(
-                                  segments: [10, 10],
+                          if (GeofenceService.hasBorder)
+                            PolylineLayer(
+                              polylines: [
+                                Polyline(
+                                  points: GeofenceService.borderPoints,
+                                  strokeWidth: 3.0,
+                                  color: kRed600.withOpacity(0.7),
+                                  pattern: StrokePattern.dashed(
+                                    segments: [10, 10],
+                                  ),
                                 ),
-                              ),
-                            ],
-                          ),
+                              ],
+                            ),
                           MarkerLayer(
                             markers: [
                               // Self Marker (Blue Arrow)

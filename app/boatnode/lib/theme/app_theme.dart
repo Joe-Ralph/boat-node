@@ -13,6 +13,8 @@ const kRed700 = Color(0xFFB91C1C);
 const kRed900 = Color(0xFF7F1D1D);
 const kRed500 = Color(0xFFEF4444);
 const kGreen500 = Color(0xFF22C55E);
+const kAmber700 = Color(0xFFB45309);
+const kAmber300 = Color(0xFFFCD34D);
 
 final appTheme = ThemeData(
   brightness: Brightness.dark,

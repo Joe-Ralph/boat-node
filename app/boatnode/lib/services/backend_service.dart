@@ -288,7 +288,7 @@ class BackendService {
           .from('sos_signals')
           .select('id')
           .eq('sender_id', senderId)
-          .eq('status', 'pending'); // Count active/pending signals
+          .inFilter('status', ['pending', 'active']); // by phone, by box
       // .gt('created_at', DateTime.now().subtract(Duration(minutes: 30)).toIso8601String());
 
       return (response as List).length;

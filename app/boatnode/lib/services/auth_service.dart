@@ -7,19 +7,14 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:boatnode/services/log_service.dart';
 
 class AuthService {
-  // Mock method to validate session with a server
-  static Future<bool> validateSession(String token) async {
-    // Simulate network delay
-    await Future.delayed(const Duration(seconds: 1));
-
-    // In a real app, this would make an API call to validate the token
-    // For demo purposes, we'll consider a token valid if it exists and isn't expired
-    final session = SessionService.currentSession;
-    if (session == null || session.isExpired) {
-      return false;
+  /// Whether someone is signed in on this phone. Supabase keeps the sign-in on the phone and renews it every hour
+  /// when there is internet. It is gone only after a logout, or when the server has ended it.
+  static bool get isSignedIn {
+    try {
+      return Supabase.instance.client.auth.currentSession != null;
+    } catch (_) {
+      return SessionService.currentSession != null; // Supabase didn't start
     }
-
-    return true;
   }
 
   // Login with Email OTP

@@ -174,13 +174,8 @@ class SessionService {
     await clearUser(); // Also clear user data
   }
 
-  static Session? get currentSession {
-    if (_currentSession != null && _currentSession!.isExpired) {
-      clearSession();
-      return null;
-    }
-    return _currentSession;
-  }
+  /// Who signed in on this phone. Whether they still are is Supabase's to say: see AuthService.isSignedIn.
+  static Session? get currentSession => _currentSession;
 
   static bool get isLoggedIn => currentSession != null;
 }
